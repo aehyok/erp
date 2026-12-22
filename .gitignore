@@ -1,0 +1,12 @@
+node_modules/
+dist/
+test-results/
+test-results-regression/
+playwright-report/
+blob-report/
+.vite/
+*.local
+*.log
+measure-result.json
+# 参考录屏：体积大，仅供本地对照，不纳入版本库
+*.mp4

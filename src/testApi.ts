@@ -1,0 +1,211 @@
+import type { EntityId, PalletId } from './domain/types';
+import { occupiedDocks, stock, todayInbound, vehiclesOnSite } from './domain/inbound';
+import type { AnchorId, TransformSnapshot } from './simulation/engine';
+import { engine } from './simulation/engineInstance';
+import { forkliftMotionAt, truckMotionAt } from './simulation/routes';
+import { simStore } from './stores/simStore';
+import { uiStore } from './stores/uiStore';
+import type { SceneRuntime } from './scene/sceneRuntime';
+
+// 浏览器测试接口：仅开发和测试构建可用，生产构建不安装。
+
+const ENABLED = import.meta.env.DEV || import.meta.env.MODE === 'test';
+
+let current: SceneRuntime | null = null;
+
+const ANCHOR_IDS: readonly AnchorId[] = ['truck-slot-1', 'truck-slot-2', 'fork', 'slot-a', 'slot-b'];
+const PALLET_IDS: readonly PalletId[] = ['pallet-1', 'pallet-2'];
+
+function createApi() {
+  const view = (): SceneRuntime => {
+    if (!current) throw new Error('场景尚未挂载');
+    return current;
+  };
+  return {
+    version: 1,
+
+    /** 接管模拟时钟：渲染循环不再自动累加时间 */
+    takeOverClock(): void {
+      view().setClockTakenOver(true);
+    },
+    releaseClock(): void {
+      view().setClockTakenOver(false);
+    },
+    /** 开启或关闭逐帧日志（真实帧间隔、实际推进量、模拟时间） */
+    setFrameLog(enabled: boolean): void {
+      view().setFrameLog(enabled);
+    },
+
+    /** 推进到指定模拟时刻 */
+    advanceTo(tMs: number): void {
+      engine.advanceTo(tMs);
+      view().renderNow();
+    },
+    advanceBy(deltaMs: number): void {
+      engine.advanceTo(engine.timeMs + deltaMs);
+      view().renderNow();
+    },
+    /** 按固定步长逐帧输入帧间隔，沿用正常的暂停、后台冻结和恢复首帧规则。返回每帧实际推进的毫秒数 */
+    stepFrames(deltaMs: number, count = 1): number[] {
+      const applied: number[] = [];
+      for (let i = 0; i < count; i++) applied.push(engine.frameStep(deltaMs));
+      view().renderNow();
+      return applied;
+    },
+
+    /** 模拟页面隐藏和恢复，调用与页面可见性变化相同的处理逻辑 */
+    setHidden(hidden: boolean): void {
+      view().simulateVisibility(hidden);
+    },
+
+    getState() {
+      const s = simStore.getState();
+      const b = s.business;
+      const tm = truckMotionAt(engine.timeMs);
+      const fm = forkliftMotionAt(engine.timeMs);
+      const w = view().world;
+      return {
+        simTimeMs: engine.timeMs,
+        storeTimeMs: s.simTimeMs,
+        demoStatus: s.demoStatus,
+        hidden: engine.isHidden,
+        business: structuredClone(b),
+        kpis: {
+          stock: stock(b),
+          vehiclesOnSite: vehiclesOnSite(b),
+          occupiedDocks: occupiedDocks(b),
+          todayInbound: todayInbound(b),
+        },
+        truck: {
+          x: tm.pose.x,
+          z: tm.pose.z,
+          heading: tm.pose.heading,
+          speedMs: tm.speed,
+          speedKmh: Math.round(tm.speed * 3.6),
+          present: tm.present && b.truck.status !== 'departed',
+        },
+        forklift: { x: fm.pose.x, z: fm.pose.z, heading: fm.pose.heading, lift: fm.lift },
+        selection: { id: s.selectedId, source: s.selectionSource },
+        camera: view().controller.getState(),
+        visible: {
+          'truck-1': w.isEntityVisible('truck-1'),
+          'forklift-1': w.isEntityVisible('forklift-1'),
+          'pallet-1': w.isEntityVisible('pallet-1'),
+          'pallet-2': w.isEntityVisible('pallet-2'),
+        },
+        palletParents: {
+          'pallet-1': w.getPalletParentName('pallet-1'),
+          'pallet-2': w.getPalletParentName('pallet-2'),
+        },
+      };
+    },
+
+    /** 各挂点和托盘挂点的世界变换（位置、朝向、缩放） */
+    getAnchors(): { anchors: Record<AnchorId, TransformSnapshot>; pallets: Record<PalletId, TransformSnapshot> } {
+      const w = view().world;
+      const anchors = {} as Record<AnchorId, TransformSnapshot>;
+      for (const id of ANCHOR_IDS) anchors[id] = w.getAnchorSnapshot(id);
+      const pallets = {} as Record<PalletId, TransformSnapshot>;
+      for (const id of PALLET_IDS) pallets[id] = w.getPalletAnchorSnapshot(id);
+      return { anchors, pallets };
+    },
+
+    /** 已处理事件日志：事件顺序、模拟时刻及换挂前后的挂点世界变换 */
+    getEventLog() {
+      return structuredClone(engine.log);
+    },
+
+    getDefects(): string[] {
+      return [...view().defects];
+    },
+
+    getFrameLog() {
+      return [...view().frameLog];
+    },
+
+    /** 对象代表点在画布上的 CSS 像素坐标 */
+    projectToScreen(id: EntityId) {
+      return view().project(id);
+    },
+
+    /** 任意世界坐标点在画布上的 CSS 像素坐标 */
+    projectPoint(point: [number, number, number]) {
+      return view().projectPoint(point[0], point[1], point[2]);
+    },
+
+    /** 画布上某个 CSS 像素位置命中的对象；空白处返回 null */
+    pickAt(x: number, y: number): EntityId | null {
+      return view().pickAt(x, y);
+    },
+
+    /** 对象代表点的世界坐标（镜头聚焦和跟随的目标点） */
+    getFocusPoint(id: EntityId) {
+      return view().getFocusPoint(id);
+    },
+
+    getInsets() {
+      return view().getInsets();
+    },
+
+    getQuality() {
+      return view().getQuality();
+    },
+
+    /** 直接设置镜头位置和焦点（调试和截图用），同时取消过渡并退出跟随 */
+    setCamera(position: [number, number, number], focus: [number, number, number]): void {
+      const v = view();
+      v.controller.cancelToFree();
+      v.camera.position.set(position[0], position[1], position[2]);
+      v.rig.focus.set(focus[0], focus[1], focus[2]);
+      v.rig.lookAt();
+      v.renderNow();
+    },
+
+    /** 场景初始化和清理记录、几何体、纹理、活动渲染循环和场景监听器计数 */
+    getSceneStats() {
+      const s = view().getStats();
+      return { ...s, records: { ...lifecycleRecords } };
+    },
+
+    /** 卸载并重新挂载场景组件 */
+    remountScene(): void {
+      uiStore.getState().send('remount');
+    },
+
+    /** 立即回到全景（不经过渡），用于需要固定镜头位置的检查 */
+    snapToOverview(): void {
+      view().controller.reset();
+      view().renderNow();
+    },
+  };
+}
+
+export type WmsTestApi = ReturnType<typeof createApi>;
+
+/** 跨挂载保留的场景初始化与清理记录 */
+const lifecycleRecords = {
+  init: 0,
+  cleanup: 0,
+  /** 最近一次清理完成后的活动渲染循环和监听器计数 */
+  lastCleanup: { activeLoops: -1, listeners: -1 },
+};
+
+export function recordSceneInit(): void {
+  lifecycleRecords.init++;
+}
+
+export function recordSceneCleanup(): void {
+  lifecycleRecords.cleanup++;
+  lifecycleRecords.lastCleanup = { activeLoops: sceneLifecycle.activeLoops, listeners: sceneLifecycle.listeners };
+}
+
+/** 由场景运行时提供的生命周期计数（避免测试接口与场景运行时循环依赖） */
+export const sceneLifecycle = { activeLoops: 0, listeners: 0 };
+
+export function registerSceneView(view: SceneRuntime | null): void {
+  current = view;
+  if (!ENABLED || typeof window === 'undefined') return;
+  const w = window as unknown as { __WMS_TEST__?: WmsTestApi };
+  if (view) w.__WMS_TEST__ = createApi();
+  else delete w.__WMS_TEST__;
+}

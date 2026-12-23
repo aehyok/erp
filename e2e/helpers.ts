@@ -8,7 +8,9 @@ declare global {
 }
 
 export const INSTALL_TIME = new Date('2026-01-01T08:00:00Z');
-export const PAUSE_TIME = new Date('2026-01-01T08:00:01Z');
+// 暂停时刻比安装时刻晚 60 秒：机器繁忙时两次调用之间可能相隔超过 1 秒，
+// 间隔太小会报「不能快进到过去」。暂停发生在导航之前，页面上还没有定时器。
+export const PAUSE_TIME = new Date(INSTALL_TIME.getTime() + 60_000);
 
 /** 打开页面并接管两套时钟：浏览器时间停在固定时刻，由测试显式推进 */
 export async function boot(page: Page, query = '?quality=0'): Promise<void> {

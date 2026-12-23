@@ -18,6 +18,16 @@ import { recordSceneCleanup, recordSceneInit, sceneLifecycle } from '../testApi'
 // 每次初始化只创建一个渲染循环和一套监听器；清理时停止循环、移除监听器并释放渲染资源。
 
 const CLICK_MAX_MOVE_PX = 5;
+/** 悬停描边的不透明度：比选中框淡 */
+const HOVER_OUTLINE_OPACITY = 0.45;
+
+/** WebGL 不可用：创建渲染器失败时抛出，由界面显示提示而不是空白页 */
+export class WebGLUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super('当前浏览器无法创建 WebGL 画面，请使用桌面版 Chrome 并开启硬件加速', { cause });
+    this.name = 'WebGLUnavailableError';
+  }
+}
 
 /** 跨挂载保留的生命周期计数，供测试接口读取 */
 const lifecycle = { initCount: 0, cleanupCount: 0, activeLoops: 0, listeners: 0 };
@@ -48,6 +58,20 @@ export interface ScreenPoint {
   height: number;
 }
 
+/** 悬停反馈状态 */
+export interface HoverState {
+  /** 当前悬停的对象；没有悬停时为 null */
+  id: EntityId | null;
+  /** 悬停描边是否显示 */
+  outlineVisible: boolean;
+  /** 悬停描边的不透明度（比选中框淡） */
+  outlineOpacity: number;
+  /** 画布光标样式 */
+  cursor: string;
+  /** 已执行的悬停射线检测次数 */
+  pickCount: number;
+}
+
 export type { Insets };
 export interface SceneRuntime {
   readonly world: World;
@@ -70,6 +94,8 @@ export interface SceneRuntime {
   getFocusPoint(id: EntityId): { x: number; y: number; z: number };
   /** 画布上某个 CSS 像素位置命中的对象；空白处返回 null */
   pickAt(clientX: number, clientY: number): EntityId | null;
+  /** 悬停反馈：当前悬停对象、悬停描边、光标 */
+  getHover(): HoverState;
   getInsets(): Insets;
   getStats(): SceneStats;
   /** 当前实际渲染像素比和阴影配置 */
@@ -150,7 +176,17 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
   gsap.ticker.lagSmoothing(0);
 
   // ---------- 渲染器与场景 ----------
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  let renderer: THREE.WebGLRenderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  } catch (error) {
+    // 初始化失败：撤销初始化记录，交给上层显示提示
+    lifecycle.initCount--;
+    sceneLifecycle.activeLoops = lifecycle.activeLoops;
+    sceneLifecycle.listeners = lifecycle.listeners;
+    recordSceneCleanup();
+    throw new WebGLUnavailableError(error);
+  }
   const canvas = renderer.domElement;
   canvas.style.width = '100%';
   canvas.style.height = '100%';
@@ -208,6 +244,16 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
     'pointer-events-none absolute z-10 hidden -translate-x-1/2 -translate-y-[150%] whitespace-nowrap rounded-full bg-blue-600 px-2.5 py-1 text-xs font-semibold text-white shadow-md';
   label.setAttribute('data-testid', 'selection-label');
   container.appendChild(label);
+
+  // 悬停描边：颜色更浅、不透明度更低
+  const hoverBox = new THREE.Box3();
+  const hoverHelper = new THREE.Box3Helper(hoverBox, new THREE.Color(PALETTE.blueLight));
+  const hoverMaterial = hoverHelper.material as THREE.LineBasicMaterial;
+  hoverMaterial.transparent = true;
+  hoverMaterial.opacity = HOVER_OUTLINE_OPACITY;
+  hoverHelper.visible = false;
+  hoverHelper.renderOrder = 3;
+  scene.add(hoverHelper);
 
   const tmp = new THREE.Vector3();
   const tmp2 = new THREE.Vector3();
@@ -364,6 +410,8 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
 
   const onPointerDown = (e: Event): void => {
     const pe = e as PointerEvent;
+    // 按下即取消悬停：按下后可能开始拖动
+    clearHover();
     const panIntent = pe.button === 2 || pe.button === 1 || (pe.button === 0 && (pe.ctrlKey || pe.metaKey || pe.shiftKey));
     gesture = {
       pointerId: pe.pointerId,
@@ -425,6 +473,7 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
   // 窗口失焦时手势中断：按拖动结束处理
   const onBlur = (): void => {
     gesture = null;
+    clearHover();
   };
   // 画布上不弹出右键菜单
   const onContextMenu = (e: Event): void => {
@@ -437,6 +486,83 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
   listen(window, 'blur', onBlur);
   listen(canvas, 'contextmenu', onContextMenu);
   listen(canvas, 'wheel', onWheel, { passive: true });
+
+  // ---------- 悬停反馈 ----------
+  // 指针位置只做记录；射线检测在渲染帧里按最近的位置进行，每帧最多一次。
+  let hoverPointer: { x: number; y: number } | null = null;
+  let hoverDirty = false;
+  let hoverPicked = false;
+  let hoverPickTime = -1;
+  let hoverPickCount = 0;
+  let hoveredId: EntityId | null = null;
+  const hoverPickMatrix = new THREE.Matrix4();
+
+  function applyHover(id: EntityId | null): void {
+    if (hoveredId === id) return;
+    hoveredId = id;
+    const cursor = id ? 'pointer' : '';
+    if (canvas.style.cursor !== cursor) canvas.style.cursor = cursor;
+  }
+
+  function clearHover(): void {
+    hoverPointer = null;
+    hoverDirty = false;
+    hoverPicked = false;
+    applyHover(null);
+  }
+
+  function updateHover(): void {
+    const p = hoverPointer;
+    if (!p) {
+      applyHover(null);
+      hoverHelper.visible = false;
+      return;
+    }
+    // 指针移动、模拟时间变化或镜头变化后才重新检测
+    camera.updateMatrixWorld();
+    if (!hoverPicked || hoverDirty || engine.timeMs !== hoverPickTime || !camera.matrixWorld.equals(hoverPickMatrix)) {
+      hoverPicked = true;
+      hoverDirty = false;
+      hoverPickTime = engine.timeMs;
+      hoverPickMatrix.copy(camera.matrixWorld);
+      hoverPickCount++;
+      applyHover(pickAt(p.x, p.y));
+    }
+    const id = hoveredId;
+    // 已选中的对象由选中框高亮，不再叠加悬停描边
+    const show = id !== null && !(id === store.getState().selectedId && selectionHelper.visible);
+    if (show) {
+      hoverBox.setFromObject(world.entityRoots[id]);
+      hoverBox.expandByScalar(0.08);
+      hoverHelper.visible = true;
+    } else {
+      hoverHelper.visible = false;
+    }
+  }
+
+  const onHoverMove = (e: Event): void => {
+    const pe = e as PointerEvent;
+    // 按键按下或拖动中不悬停
+    if (pe.buttons !== 0 || gesture !== null) {
+      clearHover();
+      return;
+    }
+    hoverPointer = { x: pe.clientX, y: pe.clientY };
+    hoverDirty = true;
+  };
+  const onHoverLeave = (): void => {
+    clearHover();
+  };
+  listen(canvas, 'pointermove', onHoverMove);
+  listen(canvas, 'pointerleave', onHoverLeave);
+
+  // ---------- WebGL 上下文丢失 ----------
+  const onContextLost = (e: Event): void => {
+    e.preventDefault();
+    clearHover();
+    window.dispatchEvent(new CustomEvent('wms-scene-context-lost'));
+  };
+  listen(canvas, 'webglcontextlost', onContextLost);
 
   // ---------- 页面可见性 ----------
   let lastNow: number | null = null;
@@ -563,6 +689,7 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
     // 面板尺寸随内容变化，定期重新计算可见区域偏移
     if (insetTick++ % 20 === 0) applyViewOffset();
     updateSelectionVisuals();
+    updateHover();
     renderer.render(scene, camera);
     frameCount++;
     if (measure.isActive) {
@@ -605,6 +732,8 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
   renderer.render(scene, camera);
   world.restoreVisibility();
   renderNow();
+  // 通知界面：首帧渲染完成，可以隐藏加载提示
+  window.dispatchEvent(new CustomEvent('wms-scene-ready'));
 
   lifecycle.activeLoops++;
   rafId = requestAnimationFrame(frame);
@@ -646,6 +775,15 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
       return { x: v.x, y: v.y, z: v.z };
     },
     pickAt,
+    getHover(): HoverState {
+      return {
+        id: hoveredId,
+        outlineVisible: hoverHelper.visible,
+        outlineOpacity: hoverMaterial.opacity,
+        cursor: canvas.style.cursor,
+        pickCount: hoverPickCount,
+      };
+    },
     getInsets(): Insets {
       return computeInsets();
     },
@@ -708,6 +846,7 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
       forkliftRibbon.geometry.dispose();
       (forkliftRibbon.material as THREE.Material).dispose();
       selectionHelper.dispose();
+      hoverHelper.dispose();
       renderer.dispose();
       canvas.remove();
       label.remove();

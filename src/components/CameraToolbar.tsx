@@ -31,7 +31,7 @@ export function CameraToolbar() {
         </svg>
       </IconButton>
       <div className="my-0.5 h-px bg-slate-100" />
-      <IconButton title="回到全景" testId="cam-overview" onClick={() => send('overview')}>
+      <IconButton title="回到全景（Home）" testId="cam-overview" onClick={() => send('overview')}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
           <path d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1z" />
         </svg>

@@ -147,6 +147,24 @@ function createApi() {
       return view().getFocusPoint(id);
     },
 
+    /** 悬停反馈：当前悬停对象、悬停描边是否可见及其不透明度、画布光标、已执行的悬停检测次数 */
+    getHover() {
+      return view().getHover();
+    },
+
+    /** 界面状态：选中序号、选中对象及来源、演示状态、镜头模式 */
+    getUiState() {
+      const s = simStore.getState();
+      return {
+        selectionSeq: s.selectionSeq,
+        selectedId: s.selectedId,
+        selectionSource: s.selectionSource,
+        demoStatus: s.demoStatus,
+        cameraMode: s.cameraMode,
+        cameraTargetId: s.cameraTargetId,
+      };
+    },
+
     getInsets() {
       return view().getInsets();
     },

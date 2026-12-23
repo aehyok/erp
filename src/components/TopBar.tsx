@@ -1,5 +1,6 @@
 import { useSimStore } from '../stores/simStore';
 import { DEMO_TONE, LogoMark, Pill, formatClock } from './ui';
+import { primaryAction } from './demoControl';
 import type { DemoStatus } from '../domain/types';
 
 const STATUS_LABEL: Record<DemoStatus, string> = {
@@ -21,19 +22,7 @@ export function TopBar() {
   const resetDemo = useSimStore((s) => s.resetDemo);
 
   // 演示控制：各状态只提供合法操作，不合法的按钮置灰
-  const primary = {
-    idle: { label: '开始演示', action: startDemo },
-    running: { label: '暂停', action: pauseDemo },
-    paused: { label: '继续', action: resumeDemo },
-    // 重新演示等于先重置再开始
-    ended: {
-      label: '重新演示',
-      action: () => {
-        resetDemo();
-        startDemo();
-      },
-    },
-  }[status];
+  const primary = primaryAction(status, { startDemo, pauseDemo, resumeDemo, resetDemo });
 
   return (
     <header
@@ -61,7 +50,8 @@ export function TopBar() {
         <button
           type="button"
           data-testid="btn-primary"
-          onClick={primary.action}
+          title={primary.title}
+          onClick={primary.run}
           className="h-9 min-w-24 rounded-xl bg-blue-600 px-4 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 active:scale-[0.98]"
         >
           {primary.label}
@@ -69,6 +59,7 @@ export function TopBar() {
         <button
           type="button"
           data-testid="btn-reset"
+          title="重置（R）"
           onClick={resetDemo}
           disabled={status === 'idle'}
           className="h-9 rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:border-slate-100 disabled:bg-slate-50 disabled:text-slate-300"

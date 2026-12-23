@@ -1,4 +1,5 @@
-import { occupiedDocks, stock, vehiclesOnSite } from '../domain/inbound';
+import { occupiedDocks, stockTotal, todayInbound, vehiclesOnSite } from '../domain/inbound';
+import { SITE_IDS } from '../domain/types';
 import { useSimStore } from '../stores/simStore';
 
 function KpiCard({
@@ -30,10 +31,12 @@ function KpiCard({
   );
 }
 
+/** 园区合计指标：三座仓库的库存、在场车辆、占用月台和今日入库 */
 export function KpiCards() {
-  const stockValue = useSimStore((s) => stock(s.business));
+  const stockValue = useSimStore((s) => stockTotal(s.business));
   const vehicles = useSimStore((s) => vehiclesOnSite(s.business));
   const docks = useSimStore((s) => occupiedDocks(s.business));
+  const inbound = useSimStore((s) => todayInbound(s.business));
   return (
     <div className="pointer-events-none absolute top-[68px] left-4 flex gap-3">
       <KpiCard
@@ -64,12 +67,24 @@ export function KpiCards() {
       <KpiCard
         label="占用月台"
         value={docks}
-        unit="/ 2"
+        unit={`/ ${SITE_IDS.length * 2}`}
         testId="kpi-docks"
         icon={
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <path d="M4 20V8l8-4 8 4v12" />
             <path d="M9 20v-7h6v7" />
+          </svg>
+        }
+      />
+      <KpiCard
+        label="今日入库"
+        value={inbound}
+        unit="托"
+        testId="kpi-inbound"
+        icon={
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M4 7h16M4 12h16M4 17h10" />
+            <path d="M17 15l3 3-3 3" />
           </svg>
         }
       />

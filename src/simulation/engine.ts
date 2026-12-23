@@ -1,7 +1,16 @@
-import type { BusinessState, BizEvent, DemoStatus, PalletId, ReceivingSlotId } from '../domain/types';
+import type {
+  BusinessState,
+  BizEvent,
+  DemoStatus,
+  ForkliftId,
+  PalletId,
+  ReceivingSlotId,
+  SiteId,
+  TruckId,
+} from '../domain/types';
 import { applyBusinessEvent } from '../domain/inbound';
 import { checkInvariants } from '../domain/invariants';
-import { EVENT_TABLE } from './events';
+import { EVENT_TABLE } from './schedule';
 import { createInitialBusiness } from './initialData';
 
 // 模拟时钟与事件处理。业务时间只由这里推进；物体位置由 WorldPort.setTime 按时间算出。
@@ -13,7 +22,8 @@ export const ANCHOR_TOLERANCE_M = 0.01;
 /** 状态仓库每秒同步 4 次连续字段 */
 export const STORE_SYNC_MS = 250;
 
-export type AnchorId = 'truck-slot-1' | 'truck-slot-2' | 'fork' | 'slot-a' | 'slot-b';
+/** 挂点：按实体区分——某台叉车的货叉、某辆卡车车厢里的第 n 个货位、某个收货位 */
+export type AnchorId = `fork:${ForkliftId}` | `truck-slot:${TruckId}:${1 | 2}` | `slot:${ReceivingSlotId}`;
 
 export interface Vec3Like {
   x: number;
@@ -59,6 +69,10 @@ export interface ProcessedEventRecord {
   reason: string | null;
   reattach: ReattachRecord | null;
   violations: string[];
+  /** 事件所属仓库；演示起止事件没有 */
+  siteId?: SiteId;
+  truckId?: TruckId;
+  forkliftId?: ForkliftId;
   /** 叉取和落位事件涉及的托盘 */
   palletId?: PalletId;
   /** 落位事件的目标收货位 */
@@ -83,7 +97,7 @@ export interface EngineStorePort {
 export interface EngineHooks {
   onEvent?(record: ProcessedEventRecord): void;
   onPalletPicked?(palletId: PalletId): void;
-  onTruckRemoved?(): void;
+  onTruckRemoved?(truckId: TruckId): void;
   onReset?(): void;
   onDefect?(record: ProcessedEventRecord): void;
 }
@@ -204,7 +218,8 @@ export class SimulationEngine {
   private advanceInternal(remaining: number): void {
     const store = this.store;
     if (!store) return;
-    while (remaining > 0 && store.getState().demoStatus === 'running') {
+    // 剩余时间为 0 时仍要处理同一时刻的后续事件，所以循环条件只看运行状态
+    while (store.getState().demoStatus === 'running') {
       const next = EVENT_TABLE[this.nextIndex];
       if (!next) {
         this.setTime(this.timeMs + remaining);
@@ -250,7 +265,7 @@ export class SimulationEngine {
     let reattach: ReattachRecord | null = null;
     if (result.changed && (event.type === 'pick' || event.type === 'place')) {
       if (!this.world) throw new Error(`事件 ${event.id} 需要场景世界才能换挂`);
-      const target: AnchorId = event.type === 'pick' ? 'fork' : event.slot;
+      const target: AnchorId = event.type === 'pick' ? `fork:${event.forkliftId}` : `slot:${event.slot}`;
       reattach = this.world.reattach(event.palletId, target, {
         eventId: event.id,
         simTimeMs: this.timeMs,
@@ -267,6 +282,9 @@ export class SimulationEngine {
       reason: result.reason,
       reattach,
       violations,
+      ...(event.type === 'demo-start' || event.type === 'demo-end' ? {} : { siteId: event.siteId }),
+      ...('truckId' in event ? { truckId: event.truckId } : {}),
+      ...('forkliftId' in event ? { forkliftId: event.forkliftId } : {}),
       ...(event.type === 'pick' || event.type === 'place' ? { palletId: event.palletId } : {}),
       ...(event.type === 'place' ? { slot: event.slot } : {}),
     };
@@ -276,7 +294,7 @@ export class SimulationEngine {
     if (event.type === 'demo-end') store.setDemoStatus('ended');
     if (result.changed) {
       if (event.type === 'pick') this.hooks.onPalletPicked?.(event.palletId);
-      if (event.type === 'truck-exit') this.hooks.onTruckRemoved?.();
+      if (event.type === 'truck-exit') this.hooks.onTruckRemoved?.(event.truckId);
     }
     this.hooks.onEvent?.(record);
     for (const listener of this.listeners) {

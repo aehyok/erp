@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { dockCurrentVehicle, forkliftTask, onboardCount } from '../domain/inbound';
-import { DOCK_STATUS_LABEL, FORKLIFT_STATUS_LABEL, TRUCK_STATUS_LABEL } from '../domain/labels';
-import type { BusinessState, EntityId } from '../domain/types';
+import { DOCK_STATUS_LABEL, FORKLIFT_STATUS_LABEL, TRUCK_STATUS_LABEL, entityName } from '../domain/labels';
+import { SITE_IDS, dockIds, truckIds, type BusinessState, type EntityId } from '../domain/types';
 import { useSimStore } from '../stores/simStore';
 import { DOCK_TONE, FORKLIFT_TONE, Pill, TRUCK_TONE, type Tone } from './ui';
 
@@ -16,54 +16,65 @@ interface Row {
 }
 
 function dockRows(b: BusinessState): Row[] {
-  return (['dock-1', 'dock-2'] as const).map((id) => {
-    const dock = b.docks[id];
-    const vehicle = dockCurrentVehicle(b, id);
+  return SITE_IDS.flatMap((siteId) =>
+    dockIds(siteId).map((id) => {
+      const site = b.sites[siteId];
+      const dock = site.docks[id];
+      const vehicle = dockCurrentVehicle(site, id);
+      return {
+        id,
+        title: entityName(id),
+        sub: vehicle ? `${vehicle}${dock.orderId ? ` · ${dock.orderId}` : ''}` : '无车辆',
+        status: DOCK_STATUS_LABEL[dock.status],
+        tone: DOCK_TONE[dock.status],
+      };
+    }),
+  );
+}
+
+function forkliftRows(b: BusinessState): Row[] {
+  return SITE_IDS.map((siteId) => {
+    const site = b.sites[siteId];
+    const task = forkliftTask(site);
     return {
-      id,
-      title: `${dock.number} 号月台`,
-      sub: vehicle ? `${vehicle}${dock.orderId ? ` · ${dock.orderId}` : ''}` : '无车辆',
-      status: DOCK_STATUS_LABEL[dock.status],
-      tone: DOCK_TONE[dock.status],
+      id: site.forklift.id,
+      title: site.forklift.code,
+      sub: `${site.forklift.driver}${task ? ` · ${task}` : ''}`,
+      status: FORKLIFT_STATUS_LABEL[site.forklift.status],
+      tone: FORKLIFT_TONE[site.forklift.status],
     };
   });
 }
 
-function forkliftRows(b: BusinessState): Row[] {
-  return [
-    {
-      id: 'forklift-1',
-      title: b.forklift.code,
-      sub: `${b.forklift.driver}${forkliftTask(b) ? ` · ${forkliftTask(b)}` : ''}`,
-      status: FORKLIFT_STATUS_LABEL[b.forklift.status],
-      tone: FORKLIFT_TONE[b.forklift.status],
-    },
-  ];
-}
-
 function truckRows(b: BusinessState): Row[] {
-  return [
-    {
-      id: 'truck-1',
-      title: b.truck.code,
-      sub: `${b.truck.carrier} · 车上 ${onboardCount(b)}/${b.order.totalPallets}`,
-      status: TRUCK_STATUS_LABEL[b.truck.status],
-      tone: TRUCK_TONE[b.truck.status],
-    },
-  ];
+  return SITE_IDS.flatMap((siteId) => {
+    const site = b.sites[siteId];
+    return truckIds(siteId).map((id) => {
+      const truck = site.trucks[id];
+      const order = site.orders[truck.orderId];
+      return {
+        id,
+        title: truck.code,
+        sub: `${truck.carrier} · 车上 ${onboardCount(site, id)}/${order.totalPallets}`,
+        status: TRUCK_STATUS_LABEL[truck.status],
+        tone: TRUCK_TONE[truck.status],
+      };
+    });
+  });
 }
 
+/** 三座仓库的月台、叉车和卡车列表 */
 export function ListPanel() {
-  const [tab, setTab] = useState<TabKey>('docks');
+  const [tab, setTab] = useState<TabKey>('trucks');
   const b = useSimStore((s) => s.business);
   const selectedId = useSimStore((s) => s.selectedId);
   const select = useSimStore((s) => s.select);
 
   const rows = tab === 'docks' ? dockRows(b) : tab === 'forklifts' ? forkliftRows(b) : truckRows(b);
   const tabs: { key: TabKey; label: string; count: number }[] = [
-    { key: 'docks', label: '月台', count: 2 },
-    { key: 'forklifts', label: '叉车', count: 1 },
-    { key: 'trucks', label: '卡车', count: 1 },
+    { key: 'trucks', label: '卡车', count: SITE_IDS.length * 3 },
+    { key: 'docks', label: '月台', count: SITE_IDS.length * 2 },
+    { key: 'forklifts', label: '叉车', count: SITE_IDS.length },
   ];
 
   return (
@@ -90,7 +101,7 @@ export function ListPanel() {
             </button>
           ))}
         </div>
-        <span className="text-xs text-slate-400">{b.warehouse.name}</span>
+        <span className="text-xs text-slate-400">三座仓库</span>
       </div>
       <div className="thin-scroll flex-1 divide-y divide-slate-50 overflow-y-auto px-2 py-1">
         {rows.map((row) => {

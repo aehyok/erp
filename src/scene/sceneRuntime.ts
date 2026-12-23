@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import gsap from 'gsap';
-import type { EntityId } from '../domain/types';
-import { ENTITY_NAME } from '../domain/labels';
+import type { EntityId, SiteId, TruckId } from '../domain/types';
+import { CAMPUS_ID, SITE_IDS, entityKind, forkliftId, truckIds } from '../domain/types';
+import { entityName } from '../domain/labels';
 import { engine } from '../simulation/engineInstance';
-import type { Pose } from '../simulation/layout';
+import { SITE_OFFSET, type Pose } from '../simulation/layout';
 import { forkliftRoutePoints, truckRoutePoints } from '../simulation/routes';
 import { simStore, type SimStore } from '../stores/simStore';
 import { uiStore } from '../stores/uiStore';
@@ -107,7 +108,7 @@ export interface SceneRuntime {
   dispose(): void;
 }
 
-function buildRibbon(points: Pose[], width: number, y: number, color: number, opacity: number): THREE.Mesh {
+function buildRibbon(points: Pose[], width: number, y: number, color: number, opacity: number, offsetX = 0): THREE.Mesh {
   const positions: number[] = [];
   const indices: number[] = [];
   for (let i = 0; i < points.length; i++) {
@@ -121,8 +122,8 @@ function buildRibbon(points: Pose[], width: number, y: number, color: number, op
     dz /= len;
     const nx = dz;
     const nz = -dx;
-    positions.push(p.x + (nx * width) / 2, y, p.z + (nz * width) / 2);
-    positions.push(p.x - (nx * width) / 2, y, p.z - (nz * width) / 2);
+    positions.push(p.x + offsetX + (nx * width) / 2, y, p.z + (nz * width) / 2);
+    positions.push(p.x + offsetX - (nx * width) / 2, y, p.z - (nz * width) / 2);
     if (i > 0) {
       const a = (i - 1) * 2;
       indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
@@ -199,23 +200,25 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(PALETTE.sky);
-  scene.fog = new THREE.Fog(PALETTE.sky, 300, 640);
+  scene.fog = new THREE.Fog(PALETTE.sky, 700, 1800);
 
-  const camera = new THREE.PerspectiveCamera(30, 1, 1, 1200);
+  const camera = new THREE.PerspectiveCamera(30, 1, 1, 3200);
 
   const hemi = new THREE.HemisphereLight(0xffffff, 0xc4d2f4, 1.35);
   const sun = new THREE.DirectionalLight(0xffffff, 2.2);
-  sun.position.set(52, 84, 46);
-  sun.target.position.set(0, 0, 10);
+  // 阴影覆盖整个园区：范围更大，贴图分辨率不变，单个物体的阴影会略粗
+  const campusX = (SITE_OFFSET.a + SITE_OFFSET.c) / 2;
+  sun.position.set(campusX + 70, 120, 80);
+  sun.target.position.set(campusX, 0, 10);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   const sc = sun.shadow.camera;
-  sc.left = -66;
-  sc.right = 66;
-  sc.top = 66;
-  sc.bottom = -66;
+  sc.left = -130;
+  sc.right = 130;
+  sc.top = 100;
+  sc.bottom = -100;
   sc.near = 1;
-  sc.far = 260;
+  sc.far = 460;
   sun.shadow.bias = -0.0005;
   sun.shadow.normalBias = 0.05;
   scene.add(hemi, sun, sun.target);
@@ -228,10 +231,20 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
   const rig = new CameraRig(camera);
   const controller = new CameraController(camera, rig, world, store);
 
-  // 车辆路线：选中卡车或叉车时显示
-  const truckRibbon = buildRibbon(truckRoutePoints(1), 0.7, 0.035, PALETTE.blue, 0.5);
-  const forkliftRibbon = buildRibbon(forkliftRoutePoints(0.4), 0.34, 0.04, 0xf28c28, 0.7);
-  scene.add(truckRibbon, forkliftRibbon);
+  // 车辆路线：选中某辆卡车或某台叉车时显示它自己的路线
+  const truckRibbons = new Map<TruckId, THREE.Mesh>();
+  const forkliftRibbons = new Map<SiteId, THREE.Mesh>();
+  for (const siteId of SITE_IDS) {
+    const ox = SITE_OFFSET[siteId];
+    for (const truckId of truckIds(siteId)) {
+      const ribbon = buildRibbon(truckRoutePoints(truckId, 1), 0.7, 0.035, PALETTE.blue, 0.5, ox);
+      truckRibbons.set(truckId, ribbon);
+      scene.add(ribbon);
+    }
+    const ribbon = buildRibbon(forkliftRoutePoints(siteId, 0.4), 0.34, 0.04, 0xf28c28, 0.7, ox);
+    forkliftRibbons.set(siteId, ribbon);
+    scene.add(ribbon);
+  }
 
   // 选中高亮框与名称标签
   const selectionBox = new THREE.Box3();
@@ -262,8 +275,9 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
   function updateSelectionVisuals(): void {
     const s = store.getState();
     const id = s.selectedId;
+    const kind = entityKind(id);
     const visible = world.isEntityVisible(id);
-    const showBox = visible && (id !== 'warehouse' || explicitWarehouse);
+    const showBox = visible && (kind !== 'warehouse' || explicitWarehouse);
     if (showBox) {
       selectionBox.setFromObject(world.entityRoots[id]);
       selectionBox.expandByScalar(0.08);
@@ -271,11 +285,11 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
     } else {
       selectionHelper.visible = false;
     }
-    const truck = s.business.truck;
-    truckRibbon.visible = id === 'truck-1' && truck.status !== 'departed';
-    forkliftRibbon.visible = id === 'forklift-1';
+    for (const [truckId, ribbon] of truckRibbons) ribbon.visible = id === truckId;
+    for (const [siteId, ribbon] of forkliftRibbons) ribbon.visible = id === forkliftId(siteId);
 
-    if (!visible) {
+    // 园区的名称已在顶栏显示，场景里不再叠加标签
+    if (!visible || id === CAMPUS_ID) {
       label.style.display = 'none';
       return;
     }
@@ -287,7 +301,7 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
     const x = ((p.x + 1) / 2) * container.clientWidth;
     const y = ((1 - p.y) / 2) * container.clientHeight;
     // 只在内容变化时写 DOM，避免每帧触发重排
-    const name = ENTITY_NAME[id];
+    const name = entityName(id);
     if (label.textContent !== name) label.textContent = name;
     const left = `${x.toFixed(1)}px`;
     const top = `${y.toFixed(1)}px`;
@@ -463,7 +477,7 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
     if (g.button !== 0 || pe.button !== 0 || g.panIntent || g.dragging) return;
     const hit = pickAt(pe.clientX, pe.clientY);
     if (hit) store.getState().select(hit, 'scene');
-    else store.getState().select('warehouse', 'blank');
+    else store.getState().select(CAMPUS_ID, 'blank');
   };
   const onWheel = (e: Event): void => {
     const pe = e as WheelEvent;
@@ -582,7 +596,7 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
     switch (s.selectionSource) {
       case 'scene':
       case 'panel':
-        explicitWarehouse = s.selectedId === 'warehouse';
+        explicitWarehouse = entityKind(s.selectedId) === 'warehouse';
         controller.focusOn(s.selectedId);
         break;
       case 'blank':
@@ -608,7 +622,7 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
   const defects: string[] = [];
   engine.hooks = {
     onPalletPicked: (palletId) => controller.onPalletPicked(palletId),
-    onTruckRemoved: () => controller.onTruckRemoved(),
+    onTruckRemoved: (truckId) => controller.onTruckRemoved(truckId),
     onReset: () => controller.reset(),
     onDefect: (record) => {
       defects.push(
@@ -841,10 +855,10 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
       engine.setWorld(null);
       scene.remove(world.root);
       world.dispose();
-      truckRibbon.geometry.dispose();
-      (truckRibbon.material as THREE.Material).dispose();
-      forkliftRibbon.geometry.dispose();
-      (forkliftRibbon.material as THREE.Material).dispose();
+      for (const ribbon of [...truckRibbons.values(), ...forkliftRibbons.values()]) {
+        ribbon.geometry.dispose();
+        (ribbon.material as THREE.Material).dispose();
+      }
       selectionHelper.dispose();
       hoverHelper.dispose();
       renderer.dispose();

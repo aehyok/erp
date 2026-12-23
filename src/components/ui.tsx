@@ -28,8 +28,10 @@ export function Pill({ tone, children }: { tone: Tone; children: ReactNode }) {
 
 export const DOCK_TONE: Record<DockStatus, Tone> = { free: 'gray', reserved: 'amber', occupied: 'blue' };
 export const TRUCK_TONE: Record<TruckStatus, Tone> = {
-  waiting: 'gray',
+  scheduled: 'gray',
   arriving: 'blue',
+  queued: 'amber',
+  entering: 'blue',
   reversing: 'blue',
   unloading: 'green',
   unloaded: 'green',
@@ -38,7 +40,12 @@ export const TRUCK_TONE: Record<TruckStatus, Tone> = {
 };
 export const FORKLIFT_TONE: Record<ForkliftStatus, Tone> = { standby: 'gray', going: 'blue', carrying: 'green', returning: 'amber' };
 export const ORDER_TONE: Record<OrderStatus, Tone> = { pending: 'gray', receiving: 'blue', completed: 'green' };
-export const PALLET_TONE: Record<PalletLocation, Tone> = { truck: 'gray', fork: 'blue', 'slot-a': 'green', 'slot-b': 'green' };
+/** 托盘色调：车厢内灰色，货叉上蓝色，收货位绿色 */
+export function palletTone(location: PalletLocation): Tone {
+  if (location === 'truck') return 'gray';
+  if (location === 'fork') return 'blue';
+  return 'green';
+}
 export const DEMO_TONE: Record<DemoStatus, Tone> = { idle: 'gray', running: 'green', paused: 'amber', ended: 'blue' };
 
 /** 详情字段行：标签在左，取值在右；空值显示「—」 */

@@ -2,19 +2,24 @@ import { createServer, type Server } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { applyBusinessEvent } from '../../src/domain/inbound';
 import type { BizEvent, BusinessState } from '../../src/domain/types';
-import { EVENT_TABLE } from '../../src/simulation/events';
+import { DEMO_DURATION_MS, EVENT_TABLE } from '../../src/simulation/schedule';
 import { createInitialBusiness } from '../../src/simulation/initialData';
 import { createApiHandler } from '../../server/api';
 import { openDatabase } from '../../server/db';
 import { RepositoryError, WarehouseRepository, type IncomingEvent } from '../../server/repository';
 
+/** 领域事件 → 前端上报的格式：带上所属仓库和实体编号 */
 function toIncoming(event: BizEvent, extra: Partial<IncomingEvent> = {}): IncomingEvent {
   const base: IncomingEvent = { eventId: event.id, type: event.type, simTimeMs: event.tMs };
-  if (event.type === 'pick' || event.type === 'place') base.palletId = event.palletId;
-  if (event.type === 'place') base.slot = event.slot;
+  if ('siteId' in event) base.siteId = event.siteId;
+  if ('truckId' in event) base.truckId = event.truckId;
+  if ('forkliftId' in event) base.forkliftId = event.forkliftId;
+  if ('palletId' in event) base.palletId = event.palletId;
+  if ('slot' in event) base.slot = event.slot;
   return { ...base, ...extra };
 }
 
@@ -24,8 +29,11 @@ function replayFrontEnd(events: readonly BizEvent[]): BusinessState {
   return state;
 }
 
+/** 演示起止事件不改变业务数据；其余事件都生效 */
+const changesState = (e: BizEvent): boolean => e.type !== 'demo-start' && e.type !== 'demo-end';
+
 describe('仓储层（SQLite）', () => {
-  it('首次打开时写入模拟初始数据', () => {
+  it('首次打开时写入模拟初始数据：三座仓库', () => {
     const db = openDatabase(':memory:');
     expect(new WarehouseRepository(db).getState()).toEqual(createInitialBusiness());
     db.close();
@@ -38,31 +46,44 @@ describe('仓储层（SQLite）', () => {
     expect(runId).toBe(1);
 
     const { results, state } = repo.applyEvents(runId, EVENT_TABLE.map((e) => toIncoming(e)), '2026-12-23T01:00:00.000Z');
-    // 演示起止事件不改变业务数据，记为「未改变」；其余事件都生效
-    const changesState = (e: BizEvent): boolean => e.type !== 'demo-start' && e.type !== 'demo-end';
     expect(results.map((r) => r.status)).toEqual(EVENT_TABLE.map((e) => (changesState(e) ? 'applied' : 'unchanged')));
     expect(state).toEqual(replayFrontEnd(EVENT_TABLE));
 
     const run = repo.getRun(runId)!;
     expect(run.status).toBe('completed');
-    expect(run.simTimeMs).toBe(90_000);
-    expect(run.stockStart).toBe(120);
-    expect(run.stockEnd).toBe(122);
+    expect(run.simTimeMs).toBe(DEMO_DURATION_MS);
+    expect(run.stockStart).toBe(360);
+    expect(run.stockEnd).toBe(378);
     expect(run.eventCount).toBe(EVENT_TABLE.length);
+    expect(EVENT_TABLE).toHaveLength(128);
 
-    const events = repo.listEvents(runId, 100);
-    expect(events.map((e) => [e.eventId, e.simTimeMs, e.changed])).toEqual(
-      EVENT_TABLE.map((e) => [e.id, e.tMs, changesState(e)]),
-    );
-    const place = events.find((e) => e.eventId === 'place-1')!;
-    expect(place.payload).toEqual({ palletId: 'pallet-1', slot: 'slot-a' });
+    const events = repo.listEvents(runId, 500);
+    expect(events.map((e) => [e.eventId, e.simTimeMs, e.changed])).toEqual(EVENT_TABLE.map((e) => [e.id, e.tMs, changesState(e)]));
+    const place = events.find((e) => e.eventId === 'a1-place-1')!;
+    expect(place).toMatchObject({ siteId: 'a', truckId: null, forkliftId: 'forklift-a', palletId: 'pallet-a1', slot: 'slot-a1' });
+    const docked = events.find((e) => e.eventId === 'b1-docked')!;
+    expect(docked).toMatchObject({ siteId: 'b', truckId: 'truck-b1', forkliftId: null, palletId: null, slot: null });
 
+    // 库存流水按写入顺序（模拟时间先后）：49 秒 A 仓 1 号车第一托，59 秒 B 仓 1 号车第一托
     const ledger = repo.listLedger(runId);
-    expect(ledger.map((l) => [l.eventId, l.palletId, l.stockBefore, l.stockAfter])).toEqual([
-      ['place-1', 'pallet-1', 120, 121],
-      ['place-2', 'pallet-2', 121, 122],
+    expect(ledger).toHaveLength(18);
+    expect(ledger.slice(0, 2).map((l) => [l.eventId, l.warehouseId, l.orderId, l.palletId, l.stockBefore, l.stockAfter])).toEqual([
+      ['a1-place-1', 'warehouse-a', 'IN-A01', 'pallet-a1', 120, 121],
+      ['b1-place-1', 'warehouse-b', 'IN-B01', 'pallet-b1', 120, 121],
     ]);
-    expect(repo.counts()).toEqual({ runs: 1, events: EVENT_TABLE.length, ledger: 2 });
+    // 每座仓库 6 条，从 120 起逐托加 1
+    const a = ledger.filter((l) => l.warehouseId === 'warehouse-a');
+    expect(a.map((l) => [l.eventId, l.palletId, l.stockBefore, l.stockAfter])).toEqual([
+      ['a1-place-1', 'pallet-a1', 120, 121],
+      ['a1-place-2', 'pallet-a2', 121, 122],
+      ['a2-place-1', 'pallet-a3', 122, 123],
+      ['a2-place-2', 'pallet-a4', 123, 124],
+      ['a3-place-1', 'pallet-a5', 124, 125],
+      ['a3-place-2', 'pallet-a6', 125, 126],
+    ]);
+    const b = ledger.filter((l) => l.warehouseId === 'warehouse-b');
+    expect(b.map((l) => l.stockAfter)).toEqual([121, 122, 123, 124, 125, 126]);
+    expect(repo.counts()).toEqual({ runs: 1, events: EVENT_TABLE.length, ledger: 18 });
     db.close();
   });
 
@@ -70,14 +91,14 @@ describe('仓储层（SQLite）', () => {
     const db = openDatabase(':memory:');
     const repo = new WarehouseRepository(db);
     const { runId } = repo.startRun();
-    const upTo = EVENT_TABLE.filter((e) => e.tMs <= 48_000);
+    const upTo = EVENT_TABLE.filter((e) => e.tMs <= 49_000);
     repo.applyEvents(runId, upTo.map((e) => toIncoming(e)));
     const before = repo.getState();
     const again = repo.applyEvents(runId, upTo.map((e) => toIncoming(e)));
     expect(again.results.every((r) => r.status === 'duplicate')).toBe(true);
     expect(again.state).toEqual(before);
     expect(repo.getRun(runId)!.eventCount).toBe(upTo.length);
-    expect(repo.listLedger(runId)).toHaveLength(1);
+    expect(repo.listLedger(runId).length).toBe(upTo.filter((e) => e.type === 'place').length);
     db.close();
   });
 
@@ -86,7 +107,7 @@ describe('仓储层（SQLite）', () => {
     const repo = new WarehouseRepository(db);
     const { runId } = repo.startRun();
     const before = repo.getState();
-    const pick = EVENT_TABLE.find((e) => e.id === 'pick-1')!;
+    const pick = EVENT_TABLE.find((e) => e.id === 'a1-pick-1')!;
     const { results, state } = repo.applyEvents(runId, [toIncoming(pick)]);
     expect(results[0].status).toBe('unchanged');
     expect(results[0].reason).toBeTruthy();
@@ -102,13 +123,22 @@ describe('仓储层（SQLite）', () => {
     const db = openDatabase(':memory:');
     const repo = new WarehouseRepository(db);
     const { runId } = repo.startRun();
+    const pick = toIncoming(EVENT_TABLE.find((e) => e.id === 'a1-pick-1')!);
+    const place = toIncoming(EVENT_TABLE.find((e) => e.id === 'a1-place-1')!);
+    const enter = toIncoming(EVENT_TABLE.find((e) => e.id === 'a1-enter')!);
     const bad: IncomingEvent[] = [
-      { eventId: 'x', type: 'pick', simTimeMs: 38_000 },
-      { eventId: 'x', type: 'place', simTimeMs: 48_000, palletId: 'pallet-1' },
-      { eventId: 'x', type: 'pick', simTimeMs: 38_000, palletId: 'pallet-9' as never },
+      { eventId: 'x', type: 'pick', simTimeMs: 39_000 },
+      { ...pick, siteId: undefined },
+      { ...pick, forkliftId: undefined },
+      { ...pick, palletId: 'pallet-a9' as never },
+      { ...pick, siteId: 'b' }, // 托盘和叉车属于 A 仓，事件却说 B 仓
+      { ...place, slot: undefined },
+      { ...place, slot: 'slot-b1' as never }, // 收货位属于 B 仓
+      { ...enter, truckId: 'truck-b1' as never }, // 卡车属于 B 仓
+      { ...enter, siteId: undefined },
       { eventId: 'x', type: 'teleport' as never, simTimeMs: 1 },
-      { eventId: 'x', type: 'truck-enter', simTimeMs: -1 },
-      { eventId: '', type: 'truck-enter', simTimeMs: 1 },
+      { eventId: 'x', type: 'truck-enter', simTimeMs: -1, siteId: 'a', truckId: 'truck-a1' },
+      { ...enter, eventId: '' },
     ];
     for (const ev of bad) {
       expect(() => repo.applyEvents(runId, [ev]), JSON.stringify(ev)).toThrow(RepositoryError);
@@ -141,16 +171,14 @@ describe('仓储层（SQLite）', () => {
     const db = openDatabase(':memory:');
     const repo = new WarehouseRepository(db);
     const { runId } = repo.startRun();
-    repo.applyEvents(
-      runId,
-      EVENT_TABLE.filter((e) => e.tMs <= 43_000).map((e) => toIncoming(e)),
-    );
-    expect(repo.getState().forklift.carriedPalletId).toBe('pallet-1');
+    const upTo = EVENT_TABLE.filter((e) => e.tMs <= 43_000);
+    repo.applyEvents(runId, upTo.map((e) => toIncoming(e)));
+    expect(repo.getState().sites.a.forklift.carriedPalletId).toBe('pallet-a1');
     const run = repo.resetRun(runId)!;
     expect(run.status).toBe('reset');
     expect(run.endedAt).not.toBeNull();
     expect(repo.getState()).toEqual(createInitialBusiness());
-    expect(repo.listEvents(runId, 100).length).toBeGreaterThan(0);
+    expect(repo.listEvents(runId, 500)).toHaveLength(upTo.length);
     db.close();
   });
 
@@ -182,12 +210,31 @@ describe('仓储层（SQLite）', () => {
       repo = new WarehouseRepository(db);
       expect(repo.getState()).toEqual(finalState);
       expect(repo.getRun(runId)!.status).toBe('completed');
-      expect(repo.listEvents(runId, 100)).toHaveLength(EVENT_TABLE.length);
-      expect(repo.listLedger(runId)).toHaveLength(2);
-      const place = repo.listEvents(runId, 100).find((e) => e.eventId === 'place-1')!;
-      expect(place.payload).toEqual({ palletId: 'pallet-1', slot: 'slot-a', reattachDistance: 0.000001 });
+      expect(repo.listEvents(runId, 500)).toHaveLength(EVENT_TABLE.length);
+      expect(repo.listLedger(runId)).toHaveLength(18);
+      const place = repo.listEvents(runId, 500).find((e) => e.eventId === 'a1-place-1')!;
+      expect(place.payload).toEqual({ reattachDistance: 0.000001 });
       // 重新打开不会重复写入初始数据
       expect(repo.counts().runs).toBe(1);
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('旧表结构的数据库打开时自动重建', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wms-db-'));
+    const path = join(dir, 'old.db');
+    try {
+      // 模拟单仓库版本留下的库：没有版本号，表结构也不同
+      const old = new DatabaseSync(path);
+      old.exec('CREATE TABLE warehouses (id TEXT PRIMARY KEY, name TEXT); INSERT INTO warehouses (id, name) VALUES (\'warehouse\', \'旧仓\');');
+      old.close();
+
+      const db = openDatabase(path);
+      const repo = new WarehouseRepository(db);
+      expect(repo.getState()).toEqual(createInitialBusiness());
+      expect(repo.counts()).toEqual({ runs: 0, events: 0, ledger: 0 });
       db.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -235,34 +282,41 @@ describe('REST 接口', () => {
 
     const stateRes = await fetch(`${base}/api/state`);
     expect(stateRes.status).toBe(200);
-    expect(await json(stateRes)).toMatchObject({ kpis: { stock: 120, vehiclesOnSite: 0, occupiedDocks: 0, todayInbound: 0 } });
+    expect(await json(stateRes)).toMatchObject({ kpis: { stock: 360, vehiclesOnSite: 0, occupiedDocks: 0, todayInbound: 0 } });
 
     const runRes = await fetch(`${base}/api/runs`, { method: 'POST' });
     expect(runRes.status).toBe(201);
     const { runId } = (await json(runRes)) as { runId: number };
     expect(runId).toBe(1);
 
-    const post = await fetch(`${base}/api/runs/${runId}/events`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ events: EVENT_TABLE.map((e) => toIncoming(e)) }),
-    });
-    expect(post.status).toBe(200);
-    const posted = (await json(post)) as { results: { status: string }[]; state: BusinessState };
-    expect(posted.results).toHaveLength(EVENT_TABLE.length);
-    expect(posted.state.order.status).toBe('completed');
+    // 单批最多 100 个事件：128 个事件分两批上报
+    const postBatch = async (events: BizEvent[]): Promise<{ results: { status: string }[]; state: BusinessState }> => {
+      const res = await fetch(`${base}/api/runs/${runId}/events`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ events: events.map((e) => toIncoming(e)) }),
+      });
+      expect(res.status).toBe(200);
+      return (await json(res)) as { results: { status: string }[]; state: BusinessState };
+    };
+    const first = await postBatch(EVENT_TABLE.slice(0, 100));
+    expect(first.results).toHaveLength(100);
+    const posted = await postBatch(EVENT_TABLE.slice(100));
+    expect(posted.results).toHaveLength(EVENT_TABLE.length - 100);
+    expect(posted.state.sites.c.orders['IN-C03'].status).toBe('completed');
 
     const stateAfter = await json(await fetch(`${base}/api/state`));
-    expect(stateAfter).toMatchObject({ kpis: { stock: 122, vehiclesOnSite: 0, occupiedDocks: 0, todayInbound: 2 } });
+    expect(stateAfter).toMatchObject({ kpis: { stock: 378, vehiclesOnSite: 0, occupiedDocks: 0, todayInbound: 18 } });
 
     const events = (await json(await fetch(`${base}/api/runs/${runId}/events`))) as { events: { eventId: string }[] };
     expect(events.events.map((e) => e.eventId)).toEqual(EVENT_TABLE.map((e) => e.id));
 
-    const ledger = (await json(await fetch(`${base}/api/runs/${runId}/ledger`))) as { ledger: { stockAfter: number }[] };
-    expect(ledger.ledger.map((l) => l.stockAfter)).toEqual([121, 122]);
+    const ledger = (await json(await fetch(`${base}/api/runs/${runId}/ledger`))) as { ledger: { warehouseId: string; stockAfter: number }[] };
+    expect(ledger.ledger).toHaveLength(18);
+    expect(ledger.ledger.filter((l) => l.warehouseId === 'warehouse-c').map((l) => l.stockAfter)).toEqual([121, 122, 123, 124, 125, 126]);
 
     const runs = (await json(await fetch(`${base}/api/runs?limit=5`))) as { runs: { id: number; status: string; stockEnd: number }[] };
-    expect(runs.runs).toEqual([expect.objectContaining({ id: runId, status: 'completed', stockEnd: 122 })]);
+    expect(runs.runs).toEqual([expect.objectContaining({ id: runId, status: 'completed', stockEnd: 378 })]);
 
     const run = (await json(await fetch(`${base}/api/runs/${runId}`))) as { run: { status: string; eventCount: number } };
     expect(run.run).toMatchObject({ status: 'completed', eventCount: EVENT_TABLE.length });

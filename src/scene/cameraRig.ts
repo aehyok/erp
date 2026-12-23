@@ -7,7 +7,7 @@ export class CameraRig {
   /** 镜头焦点（看向的点） */
   readonly focus = new THREE.Vector3();
   minDistance = 8;
-  maxDistance = 340;
+  maxDistance = 600;
   /** 俯仰上限：不让镜头钻到地面以下 */
   maxPolarAngle = Math.PI * 0.47;
   rotateSpeed = 0.6;

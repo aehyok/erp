@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { simStore } from '../stores/simStore';
 import { uiStore } from '../stores/uiStore';
+import { CAMPUS_ID } from '../domain/types';
 import { primaryAction } from './demoControl';
 
 // 键盘快捷键：空格触发主按钮动作，R 重置，Home 或 H 回到全景，Esc 等同点击空白。
@@ -38,9 +39,9 @@ export function useKeyboardShortcuts(): void {
         e.preventDefault();
         uiStore.getState().send('overview');
       } else if (key === 'Escape') {
-        // 等同点击空白：恢复仓库详情，取消过渡并退出跟随，镜头留在原处
+        // 等同点击空白：恢复园区详情，取消过渡并退出跟随，镜头留在原处
         e.preventDefault();
-        simStore.getState().select('warehouse', 'blank');
+        simStore.getState().select(CAMPUS_ID, 'blank');
       }
     };
     const onKeyUp = (e: KeyboardEvent): void => {

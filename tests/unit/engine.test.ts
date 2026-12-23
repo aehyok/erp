@@ -1,52 +1,71 @@
 import { describe, expect, it } from 'vitest';
 import { makeEngine } from './helpers';
-import { EVENT_TABLE } from '../../src/simulation/events';
+import { DEMO_DURATION_MS, EVENT_TABLE } from '../../src/simulation/schedule';
 import {
+  carriedPallet,
   dockCurrentOrder,
   dockCurrentVehicle,
   forkliftTask,
   occupiedDocks,
   onboardCount,
   receivedCount,
-  remainingSeconds,
-  stock,
+  stockTotal,
   todayInbound,
   vehiclesOnSite,
-  carriedPallet,
 } from '../../src/domain/inbound';
-import { PALLET_LOCATION_LABEL, PALLET_INBOUND_STATUS_LABEL, TRUCK_STATUS_LABEL, FORKLIFT_STATUS_LABEL, DOCK_STATUS_LABEL, ORDER_STATUS_LABEL } from '../../src/domain/labels';
+import {
+  DOCK_STATUS_LABEL,
+  FORKLIFT_STATUS_LABEL,
+  ORDER_STATUS_LABEL,
+  TRUCK_STATUS_LABEL,
+  palletInboundStatusLabel,
+  palletLocationLabel,
+} from '../../src/domain/labels';
+import { remainingSeconds } from '../../src/simulation/routes';
 import type { DemoStatus } from '../../src/domain/types';
 
-// 第 2.2 节「关键时刻字段预期表」：各行取第 1.1 节同一时刻全部事件执行后的值
+// A 仓 1 号车的关键时刻字段预期表：各行取同一时刻全部事件执行后的值
 const EXPECTED_ROWS = [
-  { t: 0, kpi: [120, 0, 0], truck: ['待入园', 2, 88], fl: ['待命', null, null], p1: ['车厢', '待卸货'], p2: ['车厢', '待卸货'], order: ['待收货', 0], dock: ['已预约', 'TRK-01（预约）', 'IN-001'] },
-  { t: 3, kpi: [120, 1, 0], truck: ['驶向月台', 2, 85], fl: ['待命', null, null], p1: ['车厢', '待卸货'], p2: ['车厢', '待卸货'], order: ['待收货', 0], dock: ['已预约', 'TRK-01（预约）', 'IN-001'] },
-  { t: 15, kpi: [120, 1, 0], truck: ['倒车靠台', 2, 73], fl: ['待命', null, null], p1: ['车厢', '待卸货'], p2: ['车厢', '待卸货'], order: ['待收货', 0], dock: ['已预约', 'TRK-01（预约）', 'IN-001'] },
-  { t: 28, kpi: [120, 1, 1], truck: ['卸货中', 2, 60], fl: ['待命', null, null], p1: ['车厢', '待卸货'], p2: ['车厢', '待卸货'], order: ['收货中', 0], dock: ['占用', 'TRK-01', 'IN-001'] },
-  { t: 30, kpi: [120, 1, 1], truck: ['卸货中', 2, 58], fl: ['前往', '卸 IN-001 第 1/2 托', null], p1: ['车厢', '待卸货'], p2: ['车厢', '待卸货'], order: ['收货中', 0], dock: ['占用', 'TRK-01', 'IN-001'] },
-  { t: 38, kpi: [120, 1, 1], truck: ['卸货中', 1, 50], fl: ['搬运', '卸 IN-001 第 1/2 托', 'PAL-01'], p1: ['货叉 FL-01', '搬运中'], p2: ['车厢', '待卸货'], order: ['收货中', 0], dock: ['占用', 'TRK-01', 'IN-001'] },
-  { t: 48, kpi: [121, 1, 1], truck: ['卸货中', 1, 40], fl: ['前往', '卸 IN-001 第 2/2 托', null], p1: ['收货区 A 位', '已入库'], p2: ['车厢', '待卸货'], order: ['收货中', 1], dock: ['占用', 'TRK-01', 'IN-001'] },
-  { t: 58, kpi: [121, 1, 1], truck: ['卸货中', 0, 30], fl: ['搬运', '卸 IN-001 第 2/2 托', 'PAL-02'], p1: ['收货区 A 位', '已入库'], p2: ['货叉 FL-01', '搬运中'], order: ['收货中', 1], dock: ['占用', 'TRK-01', 'IN-001'] },
-  { t: 68, kpi: [122, 1, 1], truck: ['卸货中', 0, 20], fl: ['返回', '返回待命区', null], p1: ['收货区 A 位', '已入库'], p2: ['收货区 B 位', '已入库'], order: ['收货中', 2], dock: ['占用', 'TRK-01', 'IN-001'] },
-  { t: 70, kpi: [122, 1, 1], truck: ['卸货完成', 0, 18], fl: ['返回', '返回待命区', null], p1: ['收货区 A 位', '已入库'], p2: ['收货区 B 位', '已入库'], order: ['已完成', 2], dock: ['占用', 'TRK-01', 'IN-001'] },
-  { t: 78, kpi: [122, 1, 1], truck: ['卸货完成', 0, 10], fl: ['待命', null, null], p1: ['收货区 A 位', '已入库'], p2: ['收货区 B 位', '已入库'], order: ['已完成', 2], dock: ['占用', 'TRK-01', 'IN-001'] },
-  { t: 80, kpi: [122, 1, 0], truck: ['离场中', 0, 8], fl: ['待命', null, null], p1: ['收货区 A 位', '已入库'], p2: ['收货区 B 位', '已入库'], order: ['已完成', 2], dock: ['空闲', null, null] },
-  { t: 88, kpi: [122, 0, 0], truck: ['已离场', 0, 0], fl: ['待命', null, null], p1: ['收货区 A 位', '已入库'], p2: ['收货区 B 位', '已入库'], order: ['已完成', 2], dock: ['空闲', null, null] },
-  { t: 90, kpi: [122, 0, 0], truck: ['已离场', 0, 0], fl: ['待命', null, null], p1: ['收货区 A 位', '已入库'], p2: ['收货区 B 位', '已入库'], order: ['已完成', 2], dock: ['空闲', null, null] },
+  // 0 秒：演示开始的同时，A 仓 1 号车驶入园区道路
+  { t: 0, kpi: [360, 1, 0], truck: ['驶向园区', 2, 93], fl: ['待命', null, null], p1: ['车厢 TRK-A01', '待卸货'], p2: ['车厢 TRK-A01', '待卸货'], order: ['待收货', 0], dock: ['空闲', null, null], queue: ['scheduled', 'scheduled'] },
+  { t: 6, kpi: [360, 1, 0], truck: ['已放行', 2, 87], fl: ['待命', null, null], p1: ['车厢 TRK-A01', '待卸货'], p2: ['车厢 TRK-A01', '待卸货'], order: ['待收货', 0], dock: ['已预约', 'TRK-A01（预约）', 'IN-A01'], queue: ['scheduled', 'scheduled'] },
+  // 指标两列是园区合计：B 仓、C 仓的车分别在 10 秒、20 秒驶入；靠台和驶离时刻也各不相同
+  { t: 16, kpi: [360, 2, 0], truck: ['倒车靠台', 2, 77], fl: ['待命', null, null], p1: ['车厢 TRK-A01', '待卸货'], p2: ['车厢 TRK-A01', '待卸货'], order: ['待收货', 0], dock: ['已预约', 'TRK-A01（预约）', 'IN-A01'], queue: ['scheduled', 'scheduled'] },
+  { t: 29, kpi: [360, 3, 1], truck: ['卸货中', 2, 64], fl: ['待命', null, null], p1: ['车厢 TRK-A01', '待卸货'], p2: ['车厢 TRK-A01', '待卸货'], order: ['收货中', 0], dock: ['占用', 'TRK-A01', 'IN-A01'], queue: ['scheduled', 'scheduled'] },
+  { t: 31, kpi: [360, 3, 1], truck: ['卸货中', 2, 62], fl: ['前往', '卸 IN-A01 第 1/2 托', null], p1: ['车厢 TRK-A01', '待卸货'], p2: ['车厢 TRK-A01', '待卸货'], order: ['收货中', 0], dock: ['占用', 'TRK-A01', 'IN-A01'], queue: ['scheduled', 'scheduled'] },
+  { t: 39, kpi: [360, 3, 2], truck: ['卸货中', 1, 54], fl: ['搬运', '卸 IN-A01 第 1/2 托', 'PAL-A01'], p1: ['货叉 FL-A', '搬运中'], p2: ['车厢 TRK-A01', '待卸货'], order: ['收货中', 0], dock: ['占用', 'TRK-A01', 'IN-A01'], queue: ['scheduled', 'scheduled'] },
+  { t: 45, kpi: [360, 4, 2], truck: ['卸货中', 1, 48], fl: ['搬运', '卸 IN-A01 第 1/2 托', 'PAL-A01'], p1: ['货叉 FL-A', '搬运中'], p2: ['车厢 TRK-A01', '待卸货'], order: ['收货中', 0], dock: ['占用', 'TRK-A01', 'IN-A01'], queue: ['arriving', 'scheduled'] },
+  { t: 49, kpi: [361, 4, 3], truck: ['卸货中', 1, 44], fl: ['前往', '卸 IN-A01 第 2/2 托', null], p1: ['收货区 1 位', '已入库'], p2: ['车厢 TRK-A01', '待卸货'], order: ['收货中', 1], dock: ['占用', 'TRK-A01', 'IN-A01'], queue: ['arriving', 'scheduled'] },
+  // 落位时刻：B 仓 1 号车 59、79 秒，C 仓 1 号车 69、89 秒；B 仓、C 仓 2 号车分别在 55、65 秒驶入
+  { t: 59, kpi: [362, 5, 3], truck: ['卸货中', 0, 34], fl: ['搬运', '卸 IN-A01 第 2/2 托', 'PAL-A02'], p1: ['收货区 1 位', '已入库'], p2: ['货叉 FL-A', '搬运中'], order: ['收货中', 1], dock: ['占用', 'TRK-A01', 'IN-A01'], queue: ['queued', 'scheduled'] },
+  { t: 69, kpi: [364, 6, 3], truck: ['卸货中', 0, 24], fl: ['返回', '返回待命区', null], p1: ['收货区 1 位', '已入库'], p2: ['收货区 2 位', '已入库'], order: ['收货中', 2], dock: ['占用', 'TRK-A01', 'IN-A01'], queue: ['queued', 'scheduled'] },
+  { t: 71, kpi: [364, 6, 3], truck: ['卸货完成', 0, 22], fl: ['返回', '返回待命区', null], p1: ['收货区 1 位', '已入库'], p2: ['收货区 2 位', '已入库'], order: ['已完成', 2], dock: ['占用', 'TRK-A01', 'IN-A01'], queue: ['queued', 'scheduled'] },
+  { t: 79, kpi: [365, 6, 3], truck: ['卸货完成', 0, 14], fl: ['待命', null, null], p1: ['收货区 1 位', '已入库'], p2: ['收货区 2 位', '已入库'], order: ['已完成', 2], dock: ['占用', 'TRK-A01', 'IN-A01'], queue: ['queued', 'scheduled'] },
+  { t: 81, kpi: [365, 6, 2], truck: ['离场中', 0, 12], fl: ['待命', null, null], p1: ['收货区 1 位', '已入库'], p2: ['收货区 2 位', '已入库'], order: ['已完成', 2], dock: ['空闲', null, null], queue: ['queued', 'scheduled'] },
+  // 93 秒：A 仓 2 号车已在 89 秒放行，1 号月台改为预约给 TRK-A02
+  { t: 93, kpi: [366, 6, 1], truck: ['已离场', 0, 0], fl: ['待命', null, null], p1: ['收货区 1 位', '已入库'], p2: ['收货区 2 位', '已入库'], order: ['已完成', 2], dock: ['已预约', 'TRK-A02（预约）', 'IN-A02'], queue: ['entering', 'arriving'] },
 ] as const;
 
 function snapshot(store: ReturnType<typeof makeEngine>['store'], simTimeMs: number) {
-  const b = store.getState().business;
+  const state = store.getState().business;
+  const site = state.sites.a;
+  const truck = site.trucks['truck-a1'];
+  const order = site.orders[truck.orderId];
+  const loc = (id: 'pallet-a1' | 'pallet-a2'): [string, string] => {
+    const location = site.pallets[id].location;
+    return [palletLocationLabel(location, truck.code, site.forklift.code), palletInboundStatusLabel(location)];
+  };
   return {
-    kpi: [stock(b), vehiclesOnSite(b), occupiedDocks(b)],
-    truck: [TRUCK_STATUS_LABEL[b.truck.status], onboardCount(b), remainingSeconds(simTimeMs)],
-    fl: [FORKLIFT_STATUS_LABEL[b.forklift.status], forkliftTask(b), carriedPallet(b)?.code ?? null],
-    p1: [PALLET_LOCATION_LABEL[b.pallets['pallet-1'].location], PALLET_INBOUND_STATUS_LABEL[b.pallets['pallet-1'].location]],
-    p2: [PALLET_LOCATION_LABEL[b.pallets['pallet-2'].location], PALLET_INBOUND_STATUS_LABEL[b.pallets['pallet-2'].location]],
-    order: [ORDER_STATUS_LABEL[b.order.status], receivedCount(b)],
-    dock: [DOCK_STATUS_LABEL[b.docks['dock-1'].status], dockCurrentVehicle(b, 'dock-1'), dockCurrentOrder(b, 'dock-1')],
-    todayInbound: todayInbound(b),
-    dock2: [DOCK_STATUS_LABEL[b.docks['dock-2'].status], dockCurrentVehicle(b, 'dock-2'), dockCurrentOrder(b, 'dock-2')],
+    kpi: [stockTotal(state), vehiclesOnSite(state), occupiedDocks(state)],
+    truck: [TRUCK_STATUS_LABEL[truck.status], onboardCount(site, 'truck-a1'), remainingSeconds('truck-a1', simTimeMs)],
+    fl: [FORKLIFT_STATUS_LABEL[site.forklift.status], forkliftTask(site), carriedPallet(site)?.code ?? null],
+    p1: loc('pallet-a1'),
+    p2: loc('pallet-a2'),
+    order: [ORDER_STATUS_LABEL[order.status], receivedCount(order)],
+    dock: [DOCK_STATUS_LABEL[site.docks['dock-a1'].status], dockCurrentVehicle(site, 'dock-a1'), dockCurrentOrder(site, 'dock-a1')],
+    todayInbound: todayInbound(state),
+    dock2: [DOCK_STATUS_LABEL[site.docks['dock-a2'].status], dockCurrentVehicle(site, 'dock-a2'), dockCurrentOrder(site, 'dock-a2')],
+    queue: [site.trucks['truck-a2'].status, site.trucks['truck-a3'].status],
   };
 }
 
@@ -55,12 +74,13 @@ describe('模拟时钟与事件表', () => {
     const { store } = makeEngine();
     expect(store.getState().demoStatus).toBe('idle');
     const s = snapshot(store, 0);
-    expect(s.kpi).toEqual(EXPECTED_ROWS[0].kpi);
-    expect(s.truck).toEqual(EXPECTED_ROWS[0].truck);
-    expect(s.dock).toEqual(EXPECTED_ROWS[0].dock);
+    // 未开始时没有任何事件执行：车辆待到达，月台空闲
+    expect(s.kpi).toEqual([360, 0, 0]);
+    expect(s.truck).toEqual(['待到达', 2, 93]);
+    expect(s.dock).toEqual(['空闲', null, null]);
   });
 
-  it('逐行核对关键时刻字段预期表，同时核对仓库指标', () => {
+  it('逐行核对 A 仓 1 号车的关键时刻字段，同时核对园区指标和后车排队状态', () => {
     const { engine, store } = makeEngine();
     store.getState().startDemo();
     for (const row of EXPECTED_ROWS) {
@@ -69,50 +89,57 @@ describe('模拟时钟与事件表', () => {
       expect(s.kpi, `${row.t} 秒 指标`).toEqual(row.kpi);
       expect(s.truck, `${row.t} 秒 卡车`).toEqual(row.truck);
       expect(s.fl, `${row.t} 秒 叉车`).toEqual(row.fl);
-      expect(s.p1, `${row.t} 秒 PAL-01`).toEqual(row.p1);
-      expect(s.p2, `${row.t} 秒 PAL-02`).toEqual(row.p2);
+      expect(s.p1, `${row.t} 秒 PAL-A01`).toEqual(row.p1);
+      expect(s.p2, `${row.t} 秒 PAL-A02`).toEqual(row.p2);
       expect(s.order, `${row.t} 秒 入库单`).toEqual(row.order);
       expect(s.dock, `${row.t} 秒 1 号月台`).toEqual(row.dock);
-      expect(s.todayInbound, `${row.t} 秒 今日入库`).toBe(row.kpi[0] - 120);
+      expect(s.queue, `${row.t} 秒 后车`).toEqual(row.queue);
+      expect(s.todayInbound, `${row.t} 秒 今日入库`).toBe(row.kpi[0] - 360);
       // 2 号月台始终空闲
       expect(s.dock2, `${row.t} 秒 2 号月台`).toEqual(['空闲', null, null]);
     }
   });
 
-  it('事件按表中顺序在精确时刻执行，90 秒后时钟停止', () => {
+  it('事件按表中顺序在精确时刻执行，演示结束后时钟停止', () => {
     const { engine, store, world } = makeEngine();
     store.getState().startDemo();
     expect(store.getState().demoStatus).toBe('running');
-    for (let i = 0; i < 2000 && store.getState().demoStatus === 'running'; i++) {
+    for (let i = 0; i < 10_000 && store.getState().demoStatus === 'running'; i++) {
       engine.frameStep(70);
     }
     expect(store.getState().demoStatus).toBe('ended');
-    expect(engine.timeMs).toBe(90_000);
+    expect(engine.timeMs).toBe(DEMO_DURATION_MS);
     expect(engine.log.map((r) => [r.eventId, r.simTimeMs])).toEqual(EVENT_TABLE.map((e) => [e.id, e.tMs]));
     expect(engine.log.every((r) => r.violations.length === 0)).toBe(true);
-    expect(world.reattachCalls).toEqual([
-      { palletId: 'pallet-1', target: 'fork', simTimeMs: 38_000 },
-      { palletId: 'pallet-1', target: 'slot-a', simTimeMs: 48_000 },
-      { palletId: 'pallet-2', target: 'fork', simTimeMs: 58_000 },
-      { palletId: 'pallet-2', target: 'slot-b', simTimeMs: 68_000 },
+    // 128 个事件：演示起止 2 个 + 9 辆车 × 14 个
+    expect(EVENT_TABLE).toHaveLength(128);
+    // 每次叉取和落位各换挂一次
+    expect(world.reattachCalls).toHaveLength(36);
+    expect(world.reattachCalls.filter((c) => c.palletId === 'pallet-a1')).toEqual([
+      { palletId: 'pallet-a1', target: 'fork:forklift-a', simTimeMs: 39_000 },
+      { palletId: 'pallet-a1', target: 'slot:slot-a1', simTimeMs: 49_000 },
+    ]);
+    expect(world.reattachCalls.filter((c) => c.palletId === 'pallet-a2')).toEqual([
+      { palletId: 'pallet-a2', target: 'fork:forklift-a', simTimeMs: 59_000 },
+      { palletId: 'pallet-a2', target: 'slot:slot-a2', simTimeMs: 69_000 },
     ]);
     // 已结束后不再推进
     engine.frameStep(70);
-    expect(engine.timeMs).toBe(90_000);
+    expect(engine.timeMs).toBe(DEMO_DURATION_MS);
   });
 
-  it('从 37 940 毫秒推进到 38 000 毫秒完成叉取，再推进到 38 010 毫秒', () => {
+  it('从 38 940 毫秒推进到 39 000 毫秒完成叉取，再推进到 39 010 毫秒', () => {
     const { engine, store } = makeEngine();
     store.getState().startDemo();
-    engine.advanceTo(37_940);
-    expect(store.getState().business.pallets['pallet-1'].location).toBe('truck');
-    engine.advanceTo(38_000);
-    expect(engine.timeMs).toBe(38_000);
-    expect(store.getState().business.pallets['pallet-1'].location).toBe('fork');
-    expect(store.getState().simTimeMs).toBe(38_000);
-    engine.advanceTo(38_010);
-    expect(engine.timeMs).toBe(38_010);
-    expect(engine.log.filter((r) => r.eventId === 'pick-1')).toHaveLength(1);
+    engine.advanceTo(38_940);
+    expect(store.getState().business.sites.a.pallets['pallet-a1'].location).toBe('truck');
+    engine.advanceTo(39_000);
+    expect(engine.timeMs).toBe(39_000);
+    expect(store.getState().business.sites.a.pallets['pallet-a1'].location).toBe('fork');
+    expect(store.getState().simTimeMs).toBe(39_000);
+    engine.advanceTo(39_010);
+    expect(engine.timeMs).toBe(39_010);
+    expect(engine.log.filter((r) => r.eventId === 'a1-pick-1')).toHaveLength(1);
   });
 
   it('每帧最多推进 100 毫秒', () => {
@@ -190,7 +217,7 @@ describe('模拟时钟与事件表', () => {
     expect(status()).toBe('paused');
     s.resumeDemo();
     expect(status()).toBe('running');
-    engine.advanceTo(90_000);
+    engine.advanceTo(DEMO_DURATION_MS);
     expect(status()).toBe('ended');
     s.pauseDemo();
     s.resumeDemo();
@@ -208,19 +235,20 @@ describe('模拟时钟与事件表', () => {
   it('重新演示等于先重置再开始', () => {
     const { engine, store } = makeEngine();
     store.getState().startDemo();
-    engine.advanceTo(90_000);
+    engine.advanceTo(DEMO_DURATION_MS);
     store.getState().resetDemo();
     store.getState().startDemo();
     expect(store.getState().demoStatus).toBe('running');
     expect(engine.timeMs).toBe(0);
-    expect(engine.log.map((r) => r.eventId)).toEqual(['start']);
+    // 0 秒同时执行「演示开始」和 A 仓 1 号车的「驶入」
+    expect(engine.log.map((r) => r.eventId)).toEqual(['start', 'a1-enter']);
   });
 
   it('连续 5 次重置与只调用 1 次的结果一致', () => {
     const run = (resets: number, viaStore: boolean) => {
       const { engine, store, world } = makeEngine();
       store.getState().startDemo();
-      engine.advanceTo(43_210);
+      engine.advanceTo(123_210);
       for (let i = 0; i < resets; i++) {
         if (viaStore) store.getState().resetDemo();
         else engine.reset();
@@ -237,28 +265,31 @@ describe('模拟时钟与事件表', () => {
     expect(viaStore).toEqual(once);
   });
 
-  it('注入重复事件和非法事件不改变库存、任务进度和时间轴', () => {
+  it('注入重复事件和非法事件不改变库存、任务进度和时间', () => {
     const { engine, store } = makeEngine();
     store.getState().startDemo();
-    engine.advanceTo(48_000);
+    engine.advanceTo(49_000);
     const before = snapshot(store, engine.timeMs);
-    const dup = engine.injectEvent({ id: 'place-1', tMs: 48_000, type: 'place', palletId: 'pallet-1', slot: 'slot-a' });
-    const illegal = engine.injectEvent({ id: 'place-2', tMs: 48_000, type: 'place', palletId: 'pallet-2', slot: 'slot-b' });
+    const dup = engine.injectEvent({ id: 'a1-place-1', tMs: 49_000, type: 'place', siteId: 'a', forkliftId: 'forklift-a', palletId: 'pallet-a1', slot: 'slot-a1' });
+    const illegal = engine.injectEvent({ id: 'a1-place-2', tMs: 49_000, type: 'place', siteId: 'a', forkliftId: 'forklift-a', palletId: 'pallet-a2', slot: 'slot-a2' });
+    const otherSite = engine.injectEvent({ id: 'x', tMs: 49_000, type: 'truck-enter', siteId: 'b', truckId: 'truck-a2' });
     expect(dup.changed).toBe(false);
     expect(illegal.changed).toBe(false);
+    expect(otherSite.changed).toBe(false);
     expect(snapshot(store, engine.timeMs)).toEqual(before);
-    // 时间轴点亮只取决于模拟时间
-    expect(engine.timeMs).toBe(48_000);
+    expect(engine.timeMs).toBe(49_000);
   });
 
   it('连续运行 3 次，完整事件序列和终态一致', () => {
     const finals = [0, 1, 2].map(() => {
       const { engine, store } = makeEngine();
       store.getState().startDemo();
-      engine.advanceTo(90_000);
+      engine.advanceTo(DEMO_DURATION_MS);
       return { log: engine.log.map((r) => [r.eventId, r.simTimeMs, r.changed]), business: store.getState().business };
     });
     expect(finals[1]).toEqual(finals[0]);
     expect(finals[2]).toEqual(finals[0]);
+    expect(finals[0].business.sites.b.orders['IN-B03'].status).toBe('completed');
+    expect(stockTotal(finals[0].business)).toBe(378);
   });
 });

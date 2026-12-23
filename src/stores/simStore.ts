@@ -1,6 +1,7 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { useStore } from 'zustand';
 import type { BusinessState, DemoStatus, EntityId } from '../domain/types';
+import { CAMPUS_ID } from '../domain/types';
 import { createInitialBusiness } from '../simulation/initialData';
 import type { SimulationEngine } from '../simulation/engine';
 import type { WorldPort } from '../simulation/engine';
@@ -54,7 +55,7 @@ export function createSimStore(engine: SimulationEngine): SimStore {
     business: createInitialBusiness(),
     demoStatus: 'idle',
     simTimeMs: 0,
-    selectedId: 'warehouse',
+    selectedId: CAMPUS_ID,
     selectionSeq: 0,
     selectionSource: 'init',
     cameraMode: 'overview',
@@ -78,7 +79,7 @@ export function createSimStore(engine: SimulationEngine): SimStore {
       if (get().demoStatus === 'idle') return;
       engine.reset();
       set((s) => ({
-        selectedId: 'warehouse',
+        selectedId: CAMPUS_ID,
         selectionSeq: s.selectionSeq + 1,
         selectionSource: 'reset',
         cameraMode: 'overview',

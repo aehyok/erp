@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { occupiedDocks, stock, todayInbound, vehiclesOnSite } from '../src/domain/inbound.ts';
+import { occupiedDocks, stockTotal, todayInbound, vehiclesOnSite } from '../src/domain/inbound.ts';
 import { RepositoryError, type IncomingEvent, WarehouseRepository } from './repository.ts';
 
 // REST 接口。只处理 /api 下的请求，其余交给静态页面服务。
@@ -95,7 +95,7 @@ export function createApiHandler(repo: WarehouseRepository): ApiHandler {
         sendJson(res, 200, {
           state,
           kpis: {
-            stock: stock(state),
+            stock: stockTotal(state),
             vehiclesOnSite: vehiclesOnSite(state),
             occupiedDocks: occupiedDocks(state),
             todayInbound: todayInbound(state),

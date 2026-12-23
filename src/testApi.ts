@@ -1,7 +1,9 @@
-import type { EntityId, PalletId } from './domain/types';
-import { occupiedDocks, stock, todayInbound, vehiclesOnSite } from './domain/inbound';
 import type { AnchorId, TransformSnapshot } from './simulation/engine';
+import type { EntityId, ForkliftId, PalletId, SiteId, TruckId } from './domain/types';
+import { ALL_PALLET_IDS, SITE_IDS, dockIds, forkliftId, palletIds, truckIds, warehouseId } from './domain/types';
+import { occupiedDocks, stockTotal, todayInbound, vehiclesOnSite } from './domain/inbound';
 import { engine } from './simulation/engineInstance';
+import { SITE_OFFSET } from './simulation/layout';
 import { forkliftMotionAt, truckMotionAt } from './simulation/routes';
 import { simStore } from './stores/simStore';
 import { uiStore } from './stores/uiStore';
@@ -14,16 +16,13 @@ const ENABLED = import.meta.env.DEV || import.meta.env.MODE === 'test';
 
 let current: SceneRuntime | null = null;
 
-const ANCHOR_IDS: readonly AnchorId[] = ['truck-slot-1', 'truck-slot-2', 'fork', 'slot-a', 'slot-b'];
-const PALLET_IDS: readonly PalletId[] = ['pallet-1', 'pallet-2'];
-
 function createApi() {
   const view = (): SceneRuntime => {
     if (!current) throw new Error('场景尚未挂载');
     return current;
   };
   return {
-    version: 1,
+    version: 2,
 
     /** 接管模拟时钟：渲染循环不再自动累加时间 */
     takeOverClock(): void {
@@ -63,12 +62,47 @@ function createApi() {
       view().simulateVisibility(hidden);
     },
 
+    /**
+     * 当前状态：业务数据、园区指标、每辆车和每台叉车的位置（世界坐标）、
+     * 各对象的可见性、托盘挂在哪个挂点上。
+     */
     getState() {
       const s = simStore.getState();
       const b = s.business;
-      const tm = truckMotionAt(engine.timeMs);
-      const fm = forkliftMotionAt(engine.timeMs);
+      const t = engine.timeMs;
       const w = view().world;
+      const trucks = {} as Record<TruckId, { x: number; z: number; heading: number; speedMs: number; speedKmh: number; present: boolean; status: string }>;
+      const forklifts = {} as Record<ForkliftId, { x: number; z: number; heading: number; lift: number; status: string }>;
+      const visible = {} as Record<EntityId, boolean>;
+      const palletParents = {} as Record<PalletId, string | null>;
+      for (const siteId of SITE_IDS) {
+        const site = b.sites[siteId];
+        const ox = SITE_OFFSET[siteId];
+        for (const truckId of truckIds(siteId)) {
+          const tm = truckMotionAt(truckId, t);
+          trucks[truckId] = {
+            x: tm.pose.x + ox,
+            z: tm.pose.z,
+            heading: tm.pose.heading,
+            speedMs: tm.speed,
+            speedKmh: Math.round(tm.speed * 3.6),
+            present: w.isEntityVisible(truckId),
+            status: site.trucks[truckId].status,
+          };
+          visible[truckId] = w.isEntityVisible(truckId);
+        }
+        const flId = forkliftId(siteId);
+        const fm = forkliftMotionAt(siteId, t);
+        forklifts[flId] = { x: fm.pose.x + ox, z: fm.pose.z, heading: fm.pose.heading, lift: fm.lift, status: site.forklift.status };
+        visible[flId] = w.isEntityVisible(flId);
+        visible[warehouseId(siteId)] = w.isEntityVisible(warehouseId(siteId));
+        for (const dockId of dockIds(siteId)) visible[dockId] = w.isEntityVisible(dockId);
+        for (const palletId of palletIds(siteId)) {
+          visible[palletId] = w.isEntityVisible(palletId);
+          palletParents[palletId] = w.getPalletParentName(palletId);
+        }
+      }
+      visible.campus = true;
       return {
         simTimeMs: engine.timeMs,
         storeTimeMs: s.simTimeMs,
@@ -76,32 +110,17 @@ function createApi() {
         hidden: engine.isHidden,
         business: structuredClone(b),
         kpis: {
-          stock: stock(b),
+          stock: stockTotal(b),
           vehiclesOnSite: vehiclesOnSite(b),
           occupiedDocks: occupiedDocks(b),
           todayInbound: todayInbound(b),
         },
-        truck: {
-          x: tm.pose.x,
-          z: tm.pose.z,
-          heading: tm.pose.heading,
-          speedMs: tm.speed,
-          speedKmh: Math.round(tm.speed * 3.6),
-          present: tm.present && b.truck.status !== 'departed',
-        },
-        forklift: { x: fm.pose.x, z: fm.pose.z, heading: fm.pose.heading, lift: fm.lift },
+        trucks,
+        forklifts,
         selection: { id: s.selectedId, source: s.selectionSource },
         camera: view().controller.getState(),
-        visible: {
-          'truck-1': w.isEntityVisible('truck-1'),
-          'forklift-1': w.isEntityVisible('forklift-1'),
-          'pallet-1': w.isEntityVisible('pallet-1'),
-          'pallet-2': w.isEntityVisible('pallet-2'),
-        },
-        palletParents: {
-          'pallet-1': w.getPalletParentName('pallet-1'),
-          'pallet-2': w.getPalletParentName('pallet-2'),
-        },
+        visible,
+        palletParents,
       };
     },
 
@@ -109,9 +128,9 @@ function createApi() {
     getAnchors(): { anchors: Record<AnchorId, TransformSnapshot>; pallets: Record<PalletId, TransformSnapshot> } {
       const w = view().world;
       const anchors = {} as Record<AnchorId, TransformSnapshot>;
-      for (const id of ANCHOR_IDS) anchors[id] = w.getAnchorSnapshot(id);
+      for (const id of Object.keys(w.anchors) as AnchorId[]) anchors[id] = w.getAnchorSnapshot(id);
       const pallets = {} as Record<PalletId, TransformSnapshot>;
-      for (const id of PALLET_IDS) pallets[id] = w.getPalletAnchorSnapshot(id);
+      for (const id of ALL_PALLET_IDS) pallets[id] = w.getPalletAnchorSnapshot(id);
       return { anchors, pallets };
     },
 
@@ -247,3 +266,6 @@ export function registerSceneView(view: SceneRuntime | null): void {
   if (view) w.__WMS_TEST__ = createApi();
   else delete w.__WMS_TEST__;
 }
+
+// 仓库编号类型保留给测试辅助文件引用
+export type { SiteId };

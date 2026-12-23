@@ -4,16 +4,35 @@ import type {
   Dock,
   DockId,
   DockStatus,
+  Forklift,
+  ForkliftId,
   ForkliftStatus,
+  InboundOrder,
+  OrderId,
   OrderStatus,
   Pallet,
   PalletId,
   PalletLocation,
+  SiteId,
+  SiteState,
+  Truck,
+  TruckId,
   TruckStatus,
+  Warehouse,
+  WarehouseId,
 } from '../src/domain/types.ts';
-import { DOCK_IDS, PALLET_IDS } from '../src/domain/types';
+import {
+  SITE_IDS,
+  dockIds,
+  forkliftId,
+  orderIds,
+  palletIds,
+  truckIds,
+  warehouseId,
+} from '../src/domain/types.ts';
 
 // 业务状态与 SQLite 表之间的映射。只做读写，不管理事务（由调用方负责）。
+// 每张表一次读出全部行，再按仓库组装；数据量很小（几十行）。
 
 interface WarehouseRow {
   id: string;
@@ -65,89 +84,109 @@ interface PalletRow {
   location: string;
 }
 
+function byId<T extends { id: string }>(rows: unknown[]): Map<string, T> {
+  return new Map((rows as T[]).map((row) => [row.id, row]));
+}
+
+function must<T>(map: Map<string, T>, id: string, what: string): T {
+  const row = map.get(id);
+  if (!row) throw new Error(`数据库中缺少${what} ${id}`);
+  return row;
+}
+
 /** 从表中读出当前业务状态 */
 export function readBusinessState(db: DatabaseSync): BusinessState {
-  const w = db.prepare('SELECT id, name, code, operating, base_stock FROM warehouses LIMIT 1').get() as
-    | WarehouseRow
-    | undefined;
-  if (!w) throw new Error('数据库中没有仓库数据');
+  const warehouses = byId<WarehouseRow>(db.prepare('SELECT id, name, code, operating, base_stock FROM warehouses').all());
+  const docks = byId<DockRow>(db.prepare('SELECT id, number, status, truck_id, order_id FROM docks').all());
+  const trucks = byId<TruckRow>(db.prepare('SELECT id, code, carrier, driver, status, order_id, target_dock_id FROM trucks').all());
+  const forklifts = byId<ForkliftRow>(db.prepare('SELECT id, code, driver, status, carried_pallet_id FROM forklifts').all());
+  const orders = byId<OrderRow>(db.prepare('SELECT id, status, total_pallets FROM inbound_orders').all());
+  const pallets = byId<PalletRow>(db.prepare('SELECT id, order_id, code, goods, boxes, weight_kg, location FROM pallets').all());
+  const received = db.prepare('SELECT order_id, pallet_id FROM order_received_pallets ORDER BY order_id, position').all() as {
+    order_id: string;
+    pallet_id: string;
+  }[];
 
-  const docks = {} as Record<DockId, Dock>;
-  for (const id of DOCK_IDS) {
-    const row = db.prepare('SELECT id, number, status, truck_id, order_id FROM docks WHERE id = ?').get(id) as
-      | DockRow
-      | undefined;
-    if (!row) throw new Error(`数据库中缺少月台 ${id}`);
-    docks[id] = {
-      id,
-      number: row.number,
-      status: row.status as DockStatus,
-      truckId: (row.truck_id as Dock['truckId']) ?? null,
-      orderId: (row.order_id as Dock['orderId']) ?? null,
+  const sites = {} as Record<SiteId, SiteState>;
+  for (const siteId of SITE_IDS) {
+    const w = must(warehouses, warehouseId(siteId), '仓库');
+    const warehouse: Warehouse = {
+      id: w.id as WarehouseId,
+      siteId,
+      name: w.name,
+      code: w.code,
+      operating: w.operating === 1,
+      baseStock: w.base_stock,
     };
-  }
 
-  const t = db.prepare('SELECT id, code, carrier, driver, status, order_id, target_dock_id FROM trucks LIMIT 1').get() as
-    | TruckRow
-    | undefined;
-  if (!t) throw new Error('数据库中缺少卡车数据');
+    const siteDocks = {} as Record<DockId, Dock>;
+    for (const id of dockIds(siteId)) {
+      const row = must(docks, id, '月台');
+      siteDocks[id] = {
+        id,
+        siteId,
+        number: row.number,
+        status: row.status as DockStatus,
+        truckId: (row.truck_id as Dock['truckId']) ?? null,
+        orderId: (row.order_id as Dock['orderId']) ?? null,
+      };
+    }
 
-  const f = db.prepare('SELECT id, code, driver, status, carried_pallet_id FROM forklifts LIMIT 1').get() as
-    | ForkliftRow
-    | undefined;
-  if (!f) throw new Error('数据库中缺少叉车数据');
+    const siteTrucks = {} as Record<TruckId, Truck>;
+    for (const id of truckIds(siteId)) {
+      const row = must(trucks, id, '卡车');
+      siteTrucks[id] = {
+        id,
+        siteId,
+        code: row.code,
+        carrier: row.carrier,
+        driver: row.driver,
+        status: row.status as TruckStatus,
+        orderId: row.order_id as Truck['orderId'],
+        targetDockId: row.target_dock_id as Truck['targetDockId'],
+      };
+    }
 
-  const o = db.prepare('SELECT id, status, total_pallets FROM inbound_orders LIMIT 1').get() as OrderRow | undefined;
-  if (!o) throw new Error('数据库中缺少入库单数据');
-
-  const pallets = {} as Record<PalletId, Pallet>;
-  for (const id of PALLET_IDS) {
-    const row = db
-      .prepare('SELECT id, order_id, code, goods, boxes, weight_kg, location FROM pallets WHERE id = ?')
-      .get(id) as PalletRow | undefined;
-    if (!row) throw new Error(`数据库中缺少托盘 ${id}`);
-    pallets[id] = {
-      id,
-      code: row.code,
-      orderId: row.order_id as Pallet['orderId'],
-      goods: row.goods,
-      boxes: row.boxes,
-      weightKg: row.weight_kg,
-      location: row.location as PalletLocation,
-    };
-  }
-
-  const received = db
-    .prepare('SELECT pallet_id FROM order_received_pallets WHERE order_id = ? ORDER BY position')
-    .all(o.id) as { pallet_id: string }[];
-
-  return {
-    warehouse: { id: 'warehouse', name: w.name, code: w.code, operating: w.operating === 1, baseStock: w.base_stock },
-    docks,
-    truck: {
-      id: 'truck-1',
-      code: t.code,
-      carrier: t.carrier,
-      driver: t.driver,
-      status: t.status as TruckStatus,
-      orderId: t.order_id as BusinessState['truck']['orderId'],
-      targetDockId: t.target_dock_id as BusinessState['truck']['targetDockId'],
-    },
-    forklift: {
-      id: 'forklift-1',
+    const f = must(forklifts, forkliftId(siteId), '叉车');
+    const forklift: Forklift = {
+      id: f.id as ForkliftId,
+      siteId,
       code: f.code,
       driver: f.driver,
       status: f.status as ForkliftStatus,
       carriedPalletId: (f.carried_pallet_id as PalletId | null) ?? null,
-    },
-    pallets,
-    order: {
-      id: o.id as BusinessState['order']['id'],
-      status: o.status as OrderStatus,
-      totalPallets: o.total_pallets,
-      receivedPalletIds: received.map((r) => r.pallet_id as PalletId),
-    },
-  };
+    };
+
+    const siteOrders = {} as Record<OrderId, InboundOrder>;
+    for (const id of orderIds(siteId)) {
+      const row = must(orders, id, '入库单');
+      siteOrders[id] = {
+        id,
+        siteId,
+        status: row.status as OrderStatus,
+        totalPallets: row.total_pallets,
+        receivedPalletIds: received.filter((r) => r.order_id === id).map((r) => r.pallet_id as PalletId),
+      };
+    }
+
+    const sitePallets = {} as Record<PalletId, Pallet>;
+    for (const id of palletIds(siteId)) {
+      const row = must(pallets, id, '托盘');
+      sitePallets[id] = {
+        id,
+        siteId,
+        code: row.code,
+        orderId: row.order_id as Pallet['orderId'],
+        goods: row.goods,
+        boxes: row.boxes,
+        weightKg: row.weight_kg,
+        location: row.location as PalletLocation,
+      };
+    }
+
+    sites[siteId] = { warehouse, docks: siteDocks, trucks: siteTrucks, forklift, pallets: sitePallets, orders: siteOrders };
+  }
+  return { sites };
 }
 
 /** 用给定状态整体替换实体表（先清空再写入）。数据量很小，整体替换比逐字段比对更简单可靠。 */
@@ -155,54 +194,47 @@ export function writeBusinessState(db: DatabaseSync, state: BusinessState): void
   db.exec(
     'DELETE FROM order_received_pallets; DELETE FROM pallets; DELETE FROM docks; DELETE FROM trucks; DELETE FROM forklifts; DELETE FROM inbound_orders; DELETE FROM warehouses;',
   );
-  db.prepare('INSERT INTO warehouses (id, name, code, operating, base_stock) VALUES (?, ?, ?, ?, ?)').run(
-    state.warehouse.id,
-    state.warehouse.name,
-    state.warehouse.code,
-    state.warehouse.operating ? 1 : 0,
-    state.warehouse.baseStock,
+  const insertWarehouse = db.prepare('INSERT INTO warehouses (id, name, code, operating, base_stock) VALUES (?, ?, ?, ?, ?)');
+  const insertDock = db.prepare('INSERT INTO docks (id, warehouse_id, number, status, truck_id, order_id) VALUES (?, ?, ?, ?, ?, ?)');
+  const insertTruck = db.prepare(
+    'INSERT INTO trucks (id, warehouse_id, code, carrier, driver, status, order_id, target_dock_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   );
-  db.prepare('INSERT INTO inbound_orders (id, status, total_pallets) VALUES (?, ?, ?)').run(
-    state.order.id,
-    state.order.status,
-    state.order.totalPallets,
-  );
-  db.prepare('INSERT INTO trucks (id, code, carrier, driver, status, order_id, target_dock_id) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-    state.truck.id,
-    state.truck.code,
-    state.truck.carrier,
-    state.truck.driver,
-    state.truck.status,
-    state.truck.orderId,
-    state.truck.targetDockId,
-  );
-  db.prepare('INSERT INTO forklifts (id, code, driver, status, carried_pallet_id) VALUES (?, ?, ?, ?, ?)').run(
-    state.forklift.id,
-    state.forklift.code,
-    state.forklift.driver,
-    state.forklift.status,
-    state.forklift.carriedPalletId,
-  );
+  const insertForklift = db.prepare('INSERT INTO forklifts (id, warehouse_id, code, driver, status, carried_pallet_id) VALUES (?, ?, ?, ?, ?, ?)');
+  const insertOrder = db.prepare('INSERT INTO inbound_orders (id, warehouse_id, status, total_pallets) VALUES (?, ?, ?, ?)');
   const insertPallet = db.prepare(
-    'INSERT INTO pallets (id, order_id, code, goods, boxes, weight_kg, location) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO pallets (id, warehouse_id, order_id, code, goods, boxes, weight_kg, location) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   );
-  for (const id of PALLET_IDS) {
-    const p = state.pallets[id];
-    insertPallet.run(p.id, p.orderId, p.code, p.goods, p.boxes, p.weightKg, p.location);
+  const insertReceived = db.prepare('INSERT INTO order_received_pallets (order_id, pallet_id, position) VALUES (?, ?, ?)');
+
+  for (const siteId of SITE_IDS) {
+    const site = state.sites[siteId];
+    const w = site.warehouse;
+    insertWarehouse.run(w.id, w.name, w.code, w.operating ? 1 : 0, w.baseStock);
+    for (const id of dockIds(siteId)) {
+      const d = site.docks[id];
+      insertDock.run(d.id, w.id, d.number, d.status, d.truckId, d.orderId);
+    }
+    for (const id of truckIds(siteId)) {
+      const t = site.trucks[id];
+      insertTruck.run(t.id, w.id, t.code, t.carrier, t.driver, t.status, t.orderId, t.targetDockId);
+    }
+    const f = site.forklift;
+    insertForklift.run(f.id, w.id, f.code, f.driver, f.status, f.carriedPalletId);
+    for (const id of orderIds(siteId)) {
+      const o = site.orders[id];
+      insertOrder.run(o.id, w.id, o.status, o.totalPallets);
+    }
+    for (const id of palletIds(siteId)) {
+      const p = site.pallets[id];
+      insertPallet.run(p.id, w.id, p.orderId, p.code, p.goods, p.boxes, p.weightKg, p.location);
+    }
+    // 已收托盘关联行引用托盘，必须在托盘写入之后
+    for (const id of orderIds(siteId)) {
+      site.orders[id].receivedPalletIds.forEach((palletId, index) => {
+        insertReceived.run(id, palletId, index + 1);
+      });
+    }
   }
-  const insertDock = db.prepare(
-    'INSERT INTO docks (id, warehouse_id, number, status, truck_id, order_id) VALUES (?, ?, ?, ?, ?, ?)',
-  );
-  for (const id of DOCK_IDS) {
-    const d = state.docks[id];
-    insertDock.run(d.id, state.warehouse.id, d.number, d.status, d.truckId, d.orderId);
-  }
-  const insertReceived = db.prepare(
-    'INSERT INTO order_received_pallets (order_id, pallet_id, position) VALUES (?, ?, ?)',
-  );
-  state.order.receivedPalletIds.forEach((palletId, index) => {
-    insertReceived.run(state.order.id, palletId, index + 1);
-  });
 }
 
 /** 在一个事务里执行 fn；出错时回滚 */

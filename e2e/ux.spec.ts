@@ -46,16 +46,19 @@ test.describe('交互反馈与健壮性', () => {
     await boot(page);
     await startDemo(page);
     await advanceTo(page, 29_000);
+    // 聚焦 A 仓：全景下叉车只有十几个像素宽
+    await page.getByTestId('site-tab-a').click();
+    await settleCamera(page);
     const before = await state(page);
 
     // 悬停场景中的叉车
-    const f = await scenePoint(page, 'forklift-1');
+    const f = await scenePoint(page, 'forklift-a');
     expect(f).not.toBeNull();
     if (!f) return;
     await page.mouse.move(f.x, f.y);
     await runClock(page, 32);
     let h = await hover(page);
-    expect(h.id).toBe('forklift-1');
+    expect(h.id).toBe('forklift-a');
     expect(h.outlineVisible).toBe(true);
     expect(h.outlineOpacity).toBeLessThan(1);
     expect(h.cursor).toBe('pointer');
@@ -87,17 +90,17 @@ test.describe('交互反馈与健壮性', () => {
     expect(h.cursor).toBe('');
 
     // 车厢内的托盘不参与悬停：指向托盘所在位置命中的是卡车
-    const p1 = await project(page, 'pallet-1');
+    const p1 = await project(page, 'pallet-a1');
     await page.mouse.move(p1.x, p1.y);
     await runClock(page, 32);
     h = await hover(page);
-    expect(h.id).not.toBe('pallet-1');
-    expect(h.id).not.toBe('pallet-2');
+    expect(h.id).not.toBe('pallet-a1');
+    expect(h.id).not.toBe('pallet-a2');
 
     // 开始拖动时取消
     await page.mouse.move(f.x, f.y);
     await runClock(page, 32);
-    expect((await hover(page)).id).toBe('forklift-1');
+    expect((await hover(page)).id).toBe('forklift-a');
     await page.mouse.down();
     await page.mouse.move(f.x + 100, f.y + 30, { steps: 5 });
     await runClock(page, 16);
@@ -110,12 +113,12 @@ test.describe('交互反馈与健壮性', () => {
     expect((await state(page)).selection).toEqual(before.selection);
 
     // 指针离开画布（移到面板上）时取消
-    const f2 = await scenePoint(page, 'forklift-1');
+    const f2 = await scenePoint(page, 'forklift-a');
     expect(f2).not.toBeNull();
     if (!f2) return;
     await page.mouse.move(f2.x, f2.y);
     await runClock(page, 32);
-    expect((await hover(page)).id).toBe('forklift-1');
+    expect((await hover(page)).id).toBe('forklift-a');
     await page.mouse.move(1700, 200);
     await runClock(page, 32);
     h = await hover(page);
@@ -123,18 +126,18 @@ test.describe('交互反馈与健壮性', () => {
     expect(h.outlineVisible).toBe(false);
 
     // 卡车出园后不参与悬停；留在收货位的托盘参与
-    await advanceTo(page, 89_000);
-    const t = await project(page, 'truck-1');
+    await advanceTo(page, 95_000);
+    const t = await project(page, 'truck-a1');
     await page.mouse.move(t.x, t.y);
     await runClock(page, 32);
-    expect((await hover(page)).id).not.toBe('truck-1');
-    const slot = await scenePoint(page, 'pallet-1');
+    expect((await hover(page)).id).not.toBe('truck-a1');
+    const slot = await scenePoint(page, 'pallet-a1');
     expect(slot).not.toBeNull();
     if (!slot) return;
     await page.mouse.move(slot.x, slot.y);
     await runClock(page, 32);
     h = await hover(page);
-    expect(h.id).toBe('pallet-1');
+    expect(h.id).toBe('pallet-a1');
     expect(h.outlineVisible).toBe(true);
 
     // 全程没有改变选中对象
@@ -170,17 +173,17 @@ test.describe('交互反馈与健壮性', () => {
 
     // 先点列表行（按钮获得焦点），再按空格：聚焦按钮不被重复点击，主按钮动作只触发一次
     await page.getByTestId('tab-docks').click();
-    await page.getByTestId('row-dock-2').click();
+    await page.getByTestId('row-dock-a2').click();
     await page.clock.runFor(16);
     const before = await ui(page);
-    expect(before.selectedId).toBe('dock-2');
+    expect(before.selectedId).toBe('dock-a2');
     expect(before.selectionSource).toBe('panel');
     expect(before.demoStatus).toBe('running');
     await page.keyboard.press('Space');
     await page.clock.runFor(16);
     const after = await ui(page);
     expect(after.selectionSeq).toBe(before.selectionSeq);
-    expect(after.selectedId).toBe('dock-2');
+    expect(after.selectedId).toBe('dock-a2');
     expect(after.demoStatus).toBe('paused');
     expect(await text(page, 'btn-primary')).toBe('继续');
 
@@ -205,7 +208,7 @@ test.describe('交互反馈与健壮性', () => {
     // Home / H：回到全景
     await startDemo(page);
     await advanceTo(page, 20_000);
-    await openListRow(page, 'trucks', 'truck-1');
+    await openListRow(page, 'trucks', 'truck-a1');
     await settleCamera(page);
     expect((await camera(page)).mode).toBe('follow');
     await page.keyboard.press('Home');
@@ -214,33 +217,33 @@ test.describe('交互反馈与健壮性', () => {
     await settleCamera(page);
     expect((await camera(page)).mode).toBe('overview');
 
-    await openListRow(page, 'forklifts', 'forklift-1');
+    await openListRow(page, 'forklifts', 'forklift-a');
     await settleCamera(page);
     expect((await camera(page)).mode).toBe('follow');
     await page.keyboard.press('h');
     await settleCamera(page);
     expect((await camera(page)).mode).toBe('overview');
 
-    // Esc：等同点击空白——恢复仓库详情、取消过渡并退出跟随、镜头留在原处
-    await openListRow(page, 'trucks', 'truck-1');
+    // Esc：等同点击空白——恢复园区详情、取消过渡并退出跟随、镜头留在原处
+    await openListRow(page, 'trucks', 'truck-a1');
     await settleCamera(page);
     const camBefore = await camera(page);
     expect(camBefore.mode).toBe('follow');
     await page.keyboard.press('Escape');
     await runClock(page, 16);
     const s = await state(page);
-    expect(s.selection).toEqual({ id: 'warehouse', source: 'blank' });
+    expect(s.selection).toEqual({ id: 'campus', source: 'blank' });
     expect(s.camera.mode).toBe('free');
     expect(s.camera.targetId).toBeNull();
     expect(dist(s.camera.position, camBefore.position)).toBeLessThan(1e-6);
     expect(dist(s.camera.focus, camBefore.focus)).toBeLessThan(1e-6);
-    expect(await text(page, 'detail-type')).toBe('仓库');
+    expect(await text(page, 'detail-type')).toBe('园区');
   });
 
   test('加载提示：场景初始化期间显示，首帧渲染完成后消失', async ({ page }) => {
     await page.clock.install({ time: INSTALL_TIME });
     await page.clock.pauseAt(PAUSE_TIME);
-    await page.goto('/?quality=0');
+    await page.goto('/?quality=0&sync=0');
 
     // 场景尚未挂载：显示加载提示，没有画布
     let loading = false;
@@ -278,7 +281,7 @@ test.describe('交互反馈与健壮性', () => {
         return (original as unknown as (...a: unknown[]) => unknown).apply(this, [type, ...args]);
       } as typeof HTMLCanvasElement.prototype.getContext;
     });
-    await page.goto('/?quality=0');
+    await page.goto('/?quality=0&sync=0');
     await page.waitForSelector('[data-testid="scene-error"]', { timeout: 60_000 });
 
     const message = await text(page, 'scene-error-message');

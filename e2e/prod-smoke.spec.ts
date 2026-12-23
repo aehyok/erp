@@ -5,8 +5,8 @@ import { expect, test } from '@playwright/test';
 
 const PAGE_TITLE = '华东示范仓 · 3D 仓储看板';
 const FORBIDDEN_BRANDS = ['WareTrack', 'Bluepeak', 'Nordline'];
-/** 软件渲染下模拟可能慢于真实时间：演示为 90 秒模拟时间，轮询超时留足 */
-const DEMO_TIMEOUT_MS = 12 * 60_000;
+/** 软件渲染下模拟可能慢于真实时间：演示为 284 秒模拟时间，轮询超时留足 */
+const DEMO_TIMEOUT_MS = 20 * 60_000;
 const POLL_INTERVAL_MS = 200;
 
 /** 本机地址、data: 和 blob: 之外的请求都算外部请求 */
@@ -21,8 +21,10 @@ function isLocalUrl(raw: string): boolean {
   return url.hostname === '127.0.0.1' || url.hostname === 'localhost';
 }
 
-test('生产构建：无外部请求、无测试接口、演示可完整运行到结束状态', async ({ page }) => {
+test('生产构建：无外部请求、无测试接口、三座仓库的车流可完整运行到结束状态', async ({ page }) => {
   test.setTimeout(DEMO_TIMEOUT_MS + 3 * 60_000);
+  // 较小的视口：软件渲染下帧率更高，模拟更接近真实时间
+  await page.setViewportSize({ width: 1280, height: 720 });
 
   const externalRequests: string[] = [];
   const consoleErrors: string[] = [];
@@ -67,10 +69,11 @@ test('生产构建：无外部请求、无测试接口、演示可完整运行�
     if (!ended) await page.waitForTimeout(POLL_INTERVAL_MS);
   }
   expect(ended, '演示应在超时前结束').toBe(true);
-  // 库存在 48 秒变为 121、68 秒变为 122：期间应观察到中间值 121
-  expect([...stockSeen], '期间应观察到库存 121').toContain('121');
+  // 库存随 18 托落位从 360 逐步增加到 378：期间应观察到中间值
+  expect([...stockSeen], '期间应观察到库存 361').toContain('361');
+  expect([...stockSeen], '期间应观察到库存 377').toContain('377');
 
-  // 结束状态：库存 122、在场车辆 0、占用月台 0、时间轴五步全部点亮、入库单已完成、已收 2/2
+  // 结束状态：库存 378、在场车辆 0、占用月台 0；三座仓库的时间轴五步全部点亮；最后一辆车的入库单已完成
   const readFinal = () =>
     page.evaluate(() => {
       const text = (id: string): string =>
@@ -83,24 +86,23 @@ test('生产构建：无外部请求、无测试接口、演示可完整运行�
         stock: text('kpi-stock-value'),
         vehicles: text('kpi-vehicles-value'),
         docks: text('kpi-docks-value'),
+        inbound: text('kpi-inbound-value'),
         steps,
-        orderStatus: text('timeline-order-status'),
-        received: text('timeline-received'),
+        orders: ['a', 'b', 'c'].map((s) => text(`timeline-order-${s}`)),
+        statuses: ['a', 'b', 'c'].map((s) => text(`timeline-status-${s}`)),
+        received: ['a', 'b', 'c'].map((s) => text(`timeline-received-${s}`)),
       };
     });
+  const allSteps = ['a', 'b', 'c'].flatMap((s) => [0, 1, 2, 3, 4].map((i) => ({ id: `step-${s}-${i}`, lit: 'true' })));
   await expect.poll(readFinal).toEqual({
-    stock: '122',
+    stock: '378',
     vehicles: '0',
     docks: '0',
-    steps: [
-      { id: 'step-arrive', lit: 'true' },
-      { id: 'step-dock', lit: 'true' },
-      { id: 'step-unload', lit: 'true' },
-      { id: 'step-received', lit: 'true' },
-      { id: 'step-leave', lit: 'true' },
-    ],
-    orderStatus: '已完成',
-    received: '已收 2/2',
+    inbound: '18',
+    steps: allSteps,
+    orders: ['IN-A03', 'IN-B03', 'IN-C03'],
+    statuses: ['已完成', '已完成', '已完成'],
+    received: ['2/2', '2/2', '2/2'],
   });
   expect(await readGlobals()).toEqual({ testApi: 'undefined', measure: 'undefined' });
 
@@ -111,10 +113,10 @@ test('生产构建：无外部请求、无测试接口、演示可完整运行�
       return (await response.json()) as { kpis: { stock: number; vehiclesOnSite: number; occupiedDocks: number; todayInbound: number } };
     });
   await expect.poll(async () => (await readApiKpis()).kpis, { timeout: 30_000 }).toEqual({
-    stock: 122,
+    stock: 378,
     vehiclesOnSite: 0,
     occupiedDocks: 0,
-    todayInbound: 2,
+    todayInbound: 18,
   });
   await expect(page.getByTestId('sync-status')).toHaveAttribute('data-status', 'online');
 

@@ -17,13 +17,13 @@ import { chromium } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
-const SCRIPT_VERSION = '0.1.0';
+const SCRIPT_VERSION = '0.2.0';
 const VIEWPORT = { width: 1920, height: 1080 };
 const DEVICE_SCALE_FACTOR = 1;
 /** 页面就绪后稍等片刻再开始，避免把加载尾部的耗时算进测量窗口 */
 const SETTLE_MS = 1000;
 /** 软件渲染下模拟可能慢于真实时间，等演示结束的超时留足 */
-const END_TIMEOUT_MS = 15 * 60_000;
+const END_TIMEOUT_MS = 25 * 60_000;
 const RESULT_TIMEOUT_MS = 30_000;
 /** 提前多久寻找画布空白点，保证点击落在预定时刻 */
 const BLANK_PROBE_LEAD_MS = 1200;
@@ -33,13 +33,13 @@ const DRAG = { distancePx: 200, durationMs: 1000, steps: 10 };
 /** 第 3.5 节「固定交互脚本」：开始后经过时间（毫秒）与操作 */
 const STEPS = [
   { atMs: 0, id: 'start', label: '点击「开始演示」' },
-  { atMs: 5_000, id: 'select-truck', label: '在卡车页签选中 TRK-01，跟随卡车' },
+  { atMs: 5_000, id: 'select-truck', label: '在卡车页签选中 TRK-A01，跟随卡车' },
   { atMs: 15_000, id: 'drag', label: '从画布中心按住左键，1 秒内向右拖动 200 个 CSS 像素后松开' },
-  { atMs: 25_000, id: 'select-forklift', label: '在叉车页签选中 FL-01，跟随叉车出发' },
+  { atMs: 25_000, id: 'select-forklift', label: '在叉车页签选中 FL-A，跟随叉车出发' },
   { atMs: 35_000, id: 'overview-1', label: '点击「回到全景」' },
-  { atMs: 40_000, id: 'select-pallet-1', label: '从时间轴的入库单明细选中 PAL-01，跟随至落位' },
+  { atMs: 40_000, id: 'select-pallet-1', label: '从时间轴的入库单明细选中 PAL-A01，跟随至落位' },
   { atMs: 50_000, id: 'click-blank', label: '点击画布空白处，退出跟随' },
-  { atMs: 55_000, id: 'select-pallet-2', label: '从同一明细选中 PAL-02，先跟随卡车，叉取后跟随托盘' },
+  { atMs: 55_000, id: 'select-pallet-2', label: '从同一明细选中 PAL-A02，先跟随卡车，叉取后跟随托盘' },
   { atMs: 72_000, id: 'overview-2', label: '点击「回到全景」，保持全景至结束' },
 ];
 
@@ -403,18 +403,18 @@ try {
         center = await canvasCenter();
         await page.mouse.move(center.x, center.y);
       } else if (step.id === 'overview-1' || step.id === 'overview-2') await moveTo('cam-overview');
-      else if (step.id === 'select-pallet-1') await moveTo('timeline-pallet-1');
-      else if (step.id === 'select-pallet-2') await moveTo('timeline-pallet-2');
+      else if (step.id === 'select-pallet-1') await moveTo('timeline-pallet-a1');
+      else if (step.id === 'select-pallet-2') await moveTo('timeline-pallet-a2');
       else throw new Error(`未定义的步骤 ${step.id}`);
       await waitUntil(t0 + step.atMs);
       if (step.id === 'select-truck') {
         await press();
-        await clickTestId('row-truck-1');
+        await clickTestId('row-truck-a1');
       } else if (step.id === 'drag') {
         Object.assign(detail, await dragCanvas(center, t0 + step.atMs));
       } else if (step.id === 'select-forklift') {
         await press();
-        await clickTestId('row-forklift-1');
+        await clickTestId('row-forklift-a');
       } else {
         await press();
       }
@@ -442,7 +442,7 @@ try {
       detail.draggedPx = down && up ? Math.round(Math.hypot(up.x - down.x, up.y - down.y)) : null;
     }
     if (step.id === 'click-blank') {
-      // 复核：点中空白后详情恢复为仓库，镜头不动（仓库标签的屏幕位置不变）
+      // 复核：点中空白后详情恢复为园区，镜头不动（园区标签的屏幕位置不变）
       const clickMs = main ? main.ms : step.atMs;
       await waitUntil(t0 + clickMs + 250);
       const first = await readSelection();
@@ -453,7 +453,7 @@ try {
       detail.verify = {
         detailType: second.type,
         labelDriftPx: drift === null ? null : Math.round(drift * 10) / 10,
-        blankClickConfirmed: second.type === '仓库' && (drift === null || drift <= 2),
+        blankClickConfirmed: second.type === '园区' && (drift === null || drift <= 2),
       };
     }
     steps.push(record);

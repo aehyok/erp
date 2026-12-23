@@ -253,9 +253,11 @@ export function dist(a: { x: number; y: number; z: number }, b: { x: number; y: 
   return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 }
 
-/** 选中对象后等待镜头过渡完成（推进浏览器时间 1 秒） */
+/** 选中对象后等待镜头过渡完成（镜头过渡 0.9 秒） */
 export async function settleCamera(page: Page): Promise<void> {
-  await runClock(page, 1000);
+  // 直接让浏览器时间跳到 1 秒后：定时器最多触发一次，不必逐帧渲染约 60 帧
+  await page.clock.fastForward(1000);
+  await page.clock.runFor(16);
 }
 
 export async function startDemo(page: Page): Promise<void> {

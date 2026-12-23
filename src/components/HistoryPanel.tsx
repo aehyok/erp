@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react
 import { createPortal } from 'react-dom';
 import { ApiError, api } from '../api/client';
 import type { EventRecord, LedgerRecord, RunRecord } from '../api/types';
-import { ENTITY_NAME, EVENT_TYPE_LABEL } from '../domain/labels';
+import type { EntityId } from '../domain/types';
+import { EVENT_TYPE_LABEL, SITE_LETTER, entityName } from '../domain/labels';
 import { Pill, type Tone } from './ui';
 
 // 历史运行记录：从 SQLite 数据库读取每次演示运行、事件日志和库存流水。
@@ -29,7 +30,12 @@ function formatSeconds(ms: number): string {
 }
 
 function palletCode(id: string): string {
-  return (ENTITY_NAME as Record<string, string>)[id] ?? id;
+  return entityName(id as EntityId);
+}
+
+/** 仓库简称：A 仓 / B 仓 / C 仓 */
+function warehouseShort(id: string): string {
+  return entityName(id as EntityId).slice(-3);
 }
 
 function eventLabel(type: string): string {
@@ -143,6 +149,7 @@ function RunDetail({
             <table className="w-full text-sm" data-testid="history-ledger">
               <thead>
                 <tr className="text-left text-xs text-slate-400">
+                  <th className="py-1 font-normal">仓库</th>
                   <th className="py-1 font-normal">模拟时刻</th>
                   <th className="font-normal">入库单</th>
                   <th className="font-normal">托盘</th>
@@ -152,6 +159,7 @@ function RunDetail({
               <tbody>
                 {detail.ledger.map((row) => (
                   <tr key={row.id} className="border-t border-slate-100" data-testid="history-ledger-row">
+                    <td className="py-1.5">{warehouseShort(row.warehouseId)}</td>
                     <td className="py-1.5 tabular-nums">{formatSeconds(row.simTimeMs)}</td>
                     <td>{row.orderId}</td>
                     <td>{palletCode(row.palletId)}</td>
@@ -173,6 +181,7 @@ function RunDetail({
                 <tr className="text-left text-xs text-slate-400">
                   <th className="py-1 font-normal">序号</th>
                   <th className="font-normal">模拟时刻</th>
+                  <th className="font-normal">仓库</th>
                   <th className="font-normal">事件</th>
                   <th className="font-normal">生效</th>
                   <th className="font-normal">说明</th>
@@ -183,6 +192,7 @@ function RunDetail({
                   <tr key={event.id} className="border-t border-slate-100" data-testid="history-event-row">
                     <td className="py-1.5 tabular-nums text-slate-400">{event.seq}</td>
                     <td className="tabular-nums">{formatSeconds(event.simTimeMs)}</td>
+                    <td>{event.siteId ? `${SITE_LETTER[event.siteId]} 仓` : '—'}</td>
                     <td>{eventLabel(event.type)}</td>
                     <td>{event.changed ? '是' : '否'}</td>
                     <td className="text-slate-500">{event.reason ?? '—'}</td>

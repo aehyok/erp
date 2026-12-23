@@ -1,4 +1,12 @@
-import type { BizEventType, BusinessState, PalletId, ReceivingSlotId } from '../domain/types';
+import type {
+  BizEventType,
+  BusinessState,
+  ForkliftId,
+  PalletId,
+  ReceivingSlotId,
+  SiteId,
+  TruckId,
+} from '../domain/types';
 
 // 接口契约：前端客户端和后端共用这一份类型。
 
@@ -7,6 +15,10 @@ export interface IncomingEvent {
   eventId: string;
   type: BizEventType;
   simTimeMs: number;
+  /** 事件所属仓库；演示起止事件没有 */
+  siteId?: SiteId;
+  truckId?: TruckId;
+  forkliftId?: ForkliftId;
   palletId?: PalletId;
   slot?: ReceivingSlotId;
   /** 换挂对准误差（米），由前端场景测得，仅作记录 */
@@ -41,6 +53,11 @@ export interface EventRecord {
   eventId: string;
   type: string;
   simTimeMs: number;
+  siteId: SiteId | null;
+  truckId: TruckId | null;
+  forkliftId: ForkliftId | null;
+  palletId: PalletId | null;
+  slot: ReceivingSlotId | null;
   changed: boolean;
   reason: string | null;
   payload: unknown;
@@ -52,6 +69,7 @@ export interface LedgerRecord {
   runId: number;
   eventId: string;
   simTimeMs: number;
+  warehouseId: string;
   orderId: string;
   palletId: string;
   stockBefore: number;

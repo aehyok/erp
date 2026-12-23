@@ -1,8 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { applyBusinessEvent, stock } from '../src/domain/inbound.ts';
+import { applyBusinessEvent, stock, stockTotal } from '../src/domain/inbound.ts';
 import { checkInvariants } from '../src/domain/invariants.ts';
-import type { BizEvent, BizEventType, BusinessState, PalletId, ReceivingSlotId } from '../src/domain/types.ts';
-import { PALLET_IDS } from '../src/domain/types.ts';
+import type { BizEvent, BizEventType, BusinessState, ForkliftId, PalletId, ReceivingSlotId, SiteId, TruckId } from '../src/domain/types.ts';
+import { ALL_FORKLIFT_IDS, ALL_PALLET_IDS, ALL_SLOT_IDS, ALL_TRUCK_IDS, SITE_IDS, siteOf } from '../src/domain/types.ts';
 import type {
   AppliedEventResult,
   EventRecord,
@@ -42,6 +42,8 @@ export class RepositoryError extends Error {
 const EVENT_TYPES: readonly BizEventType[] = [
   'demo-start',
   'truck-enter',
+  'truck-queue',
+  'truck-go',
   'truck-reverse',
   'truck-docked',
   'forklift-depart',
@@ -54,14 +56,44 @@ const EVENT_TYPES: readonly BizEventType[] = [
   'demo-end',
 ];
 
-const SLOTS: readonly ReceivingSlotId[] = ['slot-a', 'slot-b'];
+const isSite = (v: unknown): v is SiteId => typeof v === 'string' && (SITE_IDS as readonly string[]).includes(v);
+const isTruck = (v: unknown): v is TruckId => typeof v === 'string' && (ALL_TRUCK_IDS as readonly string[]).includes(v);
+const isForklift = (v: unknown): v is ForkliftId => typeof v === 'string' && (ALL_FORKLIFT_IDS as readonly string[]).includes(v);
+const isPallet = (v: unknown): v is PalletId => typeof v === 'string' && (ALL_PALLET_IDS as readonly string[]).includes(v);
+const isSlot = (v: unknown): v is ReceivingSlotId => typeof v === 'string' && (ALL_SLOT_IDS as readonly string[]).includes(v);
 
-function isPalletId(value: unknown): value is PalletId {
-  return typeof value === 'string' && (PALLET_IDS as readonly string[]).includes(value);
+function requireSite(ev: IncomingEvent): SiteId {
+  if (!isSite(ev.siteId)) throw new RepositoryError(400, '缺少有效的 siteId');
+  return ev.siteId;
 }
 
-function isSlot(value: unknown): value is ReceivingSlotId {
-  return typeof value === 'string' && (SLOTS as readonly string[]).includes(value);
+function requireTruck(ev: IncomingEvent, siteId: SiteId): TruckId {
+  if (!isTruck(ev.truckId) || siteOf(ev.truckId) !== siteId) {
+    throw new RepositoryError(400, 'truckId 无效或不属于该仓库');
+  }
+  return ev.truckId;
+}
+
+function requireForklift(ev: IncomingEvent, siteId: SiteId): ForkliftId {
+  if (!isForklift(ev.forkliftId) || siteOf(ev.forkliftId) !== siteId) {
+    throw new RepositoryError(400, 'forkliftId 无效或不属于该仓库');
+  }
+  return ev.forkliftId;
+}
+
+function requirePallet(ev: IncomingEvent, siteId: SiteId): PalletId {
+  if (!isPallet(ev.palletId) || siteOf(ev.palletId) !== siteId) {
+    throw new RepositoryError(400, 'palletId 无效或不属于该仓库');
+  }
+  return ev.palletId;
+}
+
+function requireSlot(ev: IncomingEvent, siteId: SiteId): ReceivingSlotId {
+  // 收货位编号形如 slot-a1：倒数第二个字符是仓库字母
+  if (!isSlot(ev.slot) || ev.slot.slice(-2, -1) !== siteId) {
+    throw new RepositoryError(400, 'slot 无效或不属于该仓库');
+  }
+  return ev.slot;
 }
 
 /** 校验并转换成领域事件；不合法时抛出 400 */
@@ -75,16 +107,43 @@ function toBizEvent(ev: IncomingEvent): BizEvent {
   }
   const base = { id: ev.eventId, tMs: ev.simTimeMs };
   switch (ev.type) {
-    case 'pick':
-      if (!isPalletId(ev.palletId)) throw new RepositoryError(400, 'pick 事件缺少有效的 palletId');
-      return { ...base, type: 'pick', palletId: ev.palletId };
-    case 'place':
-      if (!isPalletId(ev.palletId) || !isSlot(ev.slot)) {
-        throw new RepositoryError(400, 'place 事件缺少有效的 palletId 或 slot');
-      }
-      return { ...base, type: 'place', palletId: ev.palletId, slot: ev.slot };
-    default:
-      return { ...base, type: ev.type } as BizEvent;
+    case 'demo-start':
+    case 'demo-end':
+      return { ...base, type: ev.type };
+    case 'truck-enter':
+    case 'truck-queue':
+    case 'truck-go':
+    case 'truck-reverse':
+    case 'truck-docked':
+    case 'receiving-complete':
+    case 'truck-leave':
+    case 'truck-exit': {
+      const siteId = requireSite(ev);
+      return { ...base, type: ev.type, siteId, truckId: requireTruck(ev, siteId) } as BizEvent;
+    }
+    case 'forklift-depart': {
+      const siteId = requireSite(ev);
+      return { ...base, type: 'forklift-depart', siteId, forkliftId: requireForklift(ev, siteId), truckId: requireTruck(ev, siteId) };
+    }
+    case 'pick': {
+      const siteId = requireSite(ev);
+      return { ...base, type: 'pick', siteId, forkliftId: requireForklift(ev, siteId), palletId: requirePallet(ev, siteId) };
+    }
+    case 'place': {
+      const siteId = requireSite(ev);
+      return {
+        ...base,
+        type: 'place',
+        siteId,
+        forkliftId: requireForklift(ev, siteId),
+        palletId: requirePallet(ev, siteId),
+        slot: requireSlot(ev, siteId),
+      };
+    }
+    case 'forklift-standby': {
+      const siteId = requireSite(ev);
+      return { ...base, type: 'forklift-standby', siteId, forkliftId: requireForklift(ev, siteId) };
+    }
   }
 }
 
@@ -106,6 +165,11 @@ interface EventRow {
   event_id: string;
   type: string;
   sim_time_ms: number;
+  site_id: string | null;
+  truck_id: string | null;
+  forklift_id: string | null;
+  pallet_id: string | null;
+  slot: string | null;
   changed: number;
   reason: string | null;
   payload: string | null;
@@ -117,6 +181,7 @@ interface LedgerRow {
   run_id: number;
   event_id: string;
   sim_time_ms: number;
+  warehouse_id: string;
   order_id: string;
   pallet_id: string;
   stock_before: number;
@@ -153,6 +218,11 @@ function toEvent(row: EventRow): EventRecord {
     eventId: row.event_id,
     type: row.type,
     simTimeMs: row.sim_time_ms,
+    siteId: (row.site_id as EventRecord['siteId']) ?? null,
+    truckId: (row.truck_id as EventRecord['truckId']) ?? null,
+    forkliftId: (row.forklift_id as EventRecord['forkliftId']) ?? null,
+    palletId: (row.pallet_id as EventRecord['palletId']) ?? null,
+    slot: (row.slot as EventRecord['slot']) ?? null,
     changed: row.changed === 1,
     reason: row.reason,
     payload,
@@ -166,6 +236,7 @@ function toLedger(row: LedgerRow): LedgerRecord {
     runId: row.run_id,
     eventId: row.event_id,
     simTimeMs: row.sim_time_ms,
+    warehouseId: row.warehouse_id,
     orderId: row.order_id,
     palletId: row.pallet_id,
     stockBefore: row.stock_before,
@@ -177,6 +248,12 @@ function toLedger(row: LedgerRow): LedgerRecord {
 const RUN_SELECT =
   'SELECT r.id, r.started_at, r.ended_at, r.status, r.sim_time_ms, r.stock_start, r.stock_end, ' +
   '(SELECT COUNT(*) FROM events e WHERE e.run_id = r.id) AS event_count FROM runs r';
+
+const EVENT_SELECT =
+  'SELECT id, run_id, seq, event_id, type, sim_time_ms, site_id, truck_id, forklift_id, pallet_id, slot, changed, reason, payload, recorded_at FROM events';
+
+const LEDGER_SELECT =
+  'SELECT id, run_id, event_id, sim_time_ms, warehouse_id, order_id, pallet_id, stock_before, stock_after, recorded_at FROM inventory_ledger';
 
 export class WarehouseRepository {
   constructor(private readonly db: DatabaseSync) {}
@@ -195,7 +272,7 @@ export class WarehouseRepository {
       writeBusinessState(this.db, state);
       const result = this.db
         .prepare("INSERT INTO runs (started_at, status, sim_time_ms, stock_start) VALUES (?, 'running', 0, ?)")
-        .run(now, stock(state));
+        .run(now, stockTotal(state));
       return { runId: Number(result.lastInsertRowid), state };
     });
   }
@@ -221,13 +298,13 @@ export class WarehouseRepository {
 
       const exists = this.db.prepare('SELECT 1 FROM events WHERE run_id = ? AND event_id = ?');
       const insertEvent = this.db.prepare(
-        'INSERT INTO events (run_id, seq, event_id, type, sim_time_ms, changed, reason, payload, recorded_at) ' +
-          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO events (run_id, seq, event_id, type, sim_time_ms, site_id, truck_id, forklift_id, pallet_id, slot, changed, reason, payload, recorded_at) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       );
       const insertLedger = this.db.prepare(
         'INSERT OR IGNORE INTO inventory_ledger ' +
-          '(run_id, event_id, sim_time_ms, order_id, pallet_id, stock_before, stock_after, recorded_at) ' +
-          'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          '(run_id, event_id, sim_time_ms, warehouse_id, order_id, pallet_id, stock_before, stock_after, recorded_at) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       );
 
       for (const incoming of events) {
@@ -236,24 +313,22 @@ export class WarehouseRepository {
           results.push({ eventId: biz.id, status: 'duplicate', reason: null });
           continue;
         }
-        const before = stock(state);
+        const before = biz.type === 'place' ? stock(state.sites[biz.siteId]) : 0;
         const result = applyBusinessEvent(state, biz);
         state = result.state;
         if (result.changed) writeBusinessState(this.db, state);
 
         if (result.changed && biz.type === 'place') {
-          insertLedger.run(runId, biz.id, biz.tMs, state.order.id, biz.palletId, before, stock(state), now);
+          // 库存流水记到托盘所属的仓库：落位前后该仓库的库存
+          const site = state.sites[biz.siteId];
+          insertLedger.run(runId, biz.id, biz.tMs, site.warehouse.id, site.pallets[biz.palletId].orderId, biz.palletId, before, stock(site), now);
         }
 
         seq += 1;
         simTimeMs = Math.max(simTimeMs, biz.tMs);
         const payload: Record<string, unknown> = {};
-        if (biz.type === 'pick' || biz.type === 'place') {
-          payload.palletId = biz.palletId;
-          if (biz.type === 'place') payload.slot = biz.slot;
-          if (typeof incoming.reattachDistance === 'number' && Number.isFinite(incoming.reattachDistance)) {
-            payload.reattachDistance = incoming.reattachDistance;
-          }
+        if (typeof incoming.reattachDistance === 'number' && Number.isFinite(incoming.reattachDistance)) {
+          payload.reattachDistance = incoming.reattachDistance;
         }
         insertEvent.run(
           runId,
@@ -261,6 +336,11 @@ export class WarehouseRepository {
           biz.id,
           biz.type,
           biz.tMs,
+          'siteId' in biz ? biz.siteId : null,
+          'truckId' in biz ? biz.truckId : null,
+          'forkliftId' in biz ? biz.forkliftId : null,
+          'palletId' in biz ? biz.palletId : null,
+          'slot' in biz ? biz.slot : null,
           result.changed ? 1 : 0,
           result.reason,
           Object.keys(payload).length > 0 ? JSON.stringify(payload) : null,
@@ -271,7 +351,7 @@ export class WarehouseRepository {
         if (biz.type === 'demo-end') {
           this.db
             .prepare("UPDATE runs SET status = 'completed', ended_at = ?, sim_time_ms = ?, stock_end = ? WHERE id = ?")
-            .run(now, simTimeMs, stock(state), runId);
+            .run(now, simTimeMs, stockTotal(state), runId);
         }
       }
 
@@ -311,22 +391,15 @@ export class WarehouseRepository {
   }
 
   listEvents(runId: number, limit: number): EventRecord[] {
-    const rows = this.db
-      .prepare(
-        'SELECT id, run_id, seq, event_id, type, sim_time_ms, changed, reason, payload, recorded_at ' +
-          'FROM events WHERE run_id = ? ORDER BY seq LIMIT ?',
-      )
-      .all(runId, limit) as unknown as EventRow[];
+    const rows = this.db.prepare(`${EVENT_SELECT} WHERE run_id = ? ORDER BY seq LIMIT ?`).all(runId, limit) as unknown as EventRow[];
     return rows.map(toEvent);
   }
 
   listLedger(runId?: number): LedgerRecord[] {
-    const sql =
-      'SELECT id, run_id, event_id, sim_time_ms, order_id, pallet_id, stock_before, stock_after, recorded_at FROM inventory_ledger';
     const rows = (
       runId === undefined
-        ? this.db.prepare(`${sql} ORDER BY id DESC LIMIT 500`).all()
-        : this.db.prepare(`${sql} WHERE run_id = ? ORDER BY id`).all(runId)
+        ? this.db.prepare(`${LEDGER_SELECT} ORDER BY id DESC LIMIT 500`).all()
+        : this.db.prepare(`${LEDGER_SELECT} WHERE run_id = ? ORDER BY id`).all(runId)
     ) as unknown as LedgerRow[];
     return rows.map(toLedger);
   }

@@ -3,29 +3,45 @@ import {
   dockCurrentOrder,
   dockCurrentVehicle,
   forkliftTask,
+  isTruckVisible,
   occupiedDocks,
   onboardCount,
   onboardPallets,
   receivedCount,
-  remainingSeconds,
+  receivedTotal,
   stock,
+  stockTotal,
   todayInbound,
+  truckOfOrder,
   vehiclesOnSite,
 } from '../domain/inbound';
 import {
   DOCK_STATUS_LABEL,
-  ENTITY_NAME,
-  ENTITY_TYPE_LABEL,
   FORKLIFT_STATUS_LABEL,
   ORDER_STATUS_LABEL,
-  PALLET_INBOUND_STATUS_LABEL,
-  PALLET_LOCATION_LABEL,
+  SITE_LETTER,
   TRUCK_STATUS_LABEL,
+  entityName,
+  entityTypeLabel,
+  palletInboundStatusLabel,
+  palletLocationLabel,
 } from '../domain/labels';
-import type { BusinessState, EntityId, PalletId } from '../domain/types';
-import { truckMotionAt } from '../simulation/routes';
+import {
+  CAMPUS_ID,
+  SITE_IDS,
+  entityKind,
+  siteOf,
+  warehouseId,
+  type BusinessState,
+  type DockId,
+  type PalletId,
+  type SiteId,
+  type SiteState,
+  type TruckId,
+} from '../domain/types';
+import { remainingSeconds, truckMotionAt } from '../simulation/routes';
 import { useSimStore } from '../stores/simStore';
-import { DOCK_TONE, Field, FORKLIFT_TONE, PALLET_TONE, Pill, TRUCK_TONE, type Tone } from './ui';
+import { DOCK_TONE, Field, FORKLIFT_TONE, Pill, TRUCK_TONE, palletTone, type Tone } from './ui';
 
 function PalletChip({ id, code, testId }: { id: PalletId; code: string; testId: string }) {
   const select = useSimStore((s) => s.select);
@@ -41,54 +57,109 @@ function PalletChip({ id, code, testId }: { id: PalletId; code: string; testId: 
   );
 }
 
-function WarehouseDetail({ b }: { b: BusinessState }) {
+/** 托盘所在位置的文字：车厢编号 / 货叉编号 / 收货位 */
+function locationText(site: SiteState, palletId: PalletId): string {
+  const pallet = site.pallets[palletId];
+  const truck = site.trucks[truckOfOrder(site, pallet.orderId)];
+  return palletLocationLabel(pallet.location, truck.code, site.forklift.code);
+}
+
+/** 园区：合计指标和每座仓库一行 */
+function CampusDetail({ b }: { b: BusinessState }) {
+  const select = useSimStore((s) => s.select);
   return (
     <>
-      <Field label="名称" value={b.warehouse.name} testId="detail-name" />
-      <Field label="编号" value={b.warehouse.code} testId="detail-code" />
-      <Field label="运行状态" value={<Pill tone="green">运行中</Pill>} testId="detail-operating" />
-      <Field label="库存（托）" value={stock(b)} testId="detail-stock" />
+      <Field label="名称" value={entityName(CAMPUS_ID)} testId="detail-name" />
+      <Field label="仓库数" value={`${SITE_IDS.length} 座`} testId="detail-sites" />
+      <Field label="库存（托）" value={stockTotal(b)} testId="detail-stock" />
       <Field label="在场车辆" value={vehiclesOnSite(b)} testId="detail-vehicles" />
-      <Field label="月台占用" value={`${occupiedDocks(b)} / 2`} testId="detail-docks" />
+      <Field label="月台占用" value={`${occupiedDocks(b)} / ${SITE_IDS.length * 2}`} testId="detail-docks" />
       <Field label="今日入库托数" value={todayInbound(b)} testId="detail-today" />
+      <div className="py-1.5" data-testid="detail-site-table">
+        <div className="mb-1 grid grid-cols-5 gap-2 text-xs text-slate-400">
+          <span>仓库</span>
+          <span className="text-right">库存</span>
+          <span className="text-right">车辆</span>
+          <span className="text-right">月台</span>
+          <span className="text-right">今日</span>
+        </div>
+        {SITE_IDS.map((siteId) => {
+          const site = b.sites[siteId];
+          const vehicles = Object.values(site.trucks).filter((t) => isTruckVisible(t.status)).length;
+          const docks = Object.values(site.docks).filter((d) => d.status === 'occupied').length;
+          return (
+            <button
+              key={siteId}
+              type="button"
+              data-testid={`detail-site-${siteId}`}
+              onClick={() => select(warehouseId(siteId), 'panel')}
+              className="grid w-full grid-cols-5 gap-2 rounded-lg px-1 py-1 text-left text-sm tabular-nums text-slate-700 transition hover:bg-blue-50"
+            >
+              <span className="font-semibold text-slate-800">{SITE_LETTER[siteId]} 仓</span>
+              <span className="text-right">{stock(site)}</span>
+              <span className="text-right">{vehicles}</span>
+              <span className="text-right">{docks}/2</span>
+              <span className="text-right">{receivedTotal(site)}</span>
+            </button>
+          );
+        })}
+      </div>
     </>
   );
 }
 
-function DockDetail({ b, id }: { b: BusinessState; id: EntityId }) {
-  const dock = b.docks[id as 'dock-1' | 'dock-2'];
+function WarehouseDetail({ site }: { site: SiteState }) {
+  const vehicles = Object.values(site.trucks).filter((t) => isTruckVisible(t.status)).length;
+  const docks = Object.values(site.docks).filter((d) => d.status === 'occupied').length;
   return (
     <>
-      <Field label="编号" value={`${dock.number} 号月台`} testId="detail-number" />
+      <Field label="名称" value={site.warehouse.name} testId="detail-name" />
+      <Field label="编号" value={site.warehouse.code} testId="detail-code" />
+      <Field label="运行状态" value={<Pill tone="green">运行中</Pill>} testId="detail-operating" />
+      <Field label="库存（托）" value={stock(site)} testId="detail-stock" />
+      <Field label="在场车辆" value={vehicles} testId="detail-vehicles" />
+      <Field label="月台占用" value={`${docks} / 2`} testId="detail-docks" />
+      <Field label="今日入库托数" value={receivedTotal(site)} testId="detail-today" />
+    </>
+  );
+}
+
+function DockDetail({ site, id }: { site: SiteState; id: DockId }) {
+  const dock = site.docks[id];
+  return (
+    <>
+      <Field label="编号" value={entityName(id)} testId="detail-number" />
       <Field
         label="状态"
         value={<Pill tone={DOCK_TONE[dock.status]}>{DOCK_STATUS_LABEL[dock.status]}</Pill>}
         testId="detail-status"
       />
-      <Field label="当前车辆" value={dockCurrentVehicle(b, dock.id)} testId="detail-vehicle" />
-      <Field label="当前入库单" value={dockCurrentOrder(b, dock.id)} testId="detail-order" />
+      <Field label="当前车辆" value={dockCurrentVehicle(site, id)} testId="detail-vehicle" />
+      <Field label="当前入库单" value={dockCurrentOrder(site, id)} testId="detail-order" />
     </>
   );
 }
 
-function TruckDetail({ b, simTimeMs }: { b: BusinessState; simTimeMs: number }) {
-  const departed = b.truck.status === 'departed';
-  const speedKmh = departed ? 0 : Math.round(truckMotionAt(simTimeMs).speed * 3.6);
-  const onboard = onboardPallets(b);
+function TruckDetail({ site, id, simTimeMs }: { site: SiteState; id: TruckId; simTimeMs: number }) {
+  const truck = site.trucks[id];
+  const order = site.orders[truck.orderId];
+  const departed = truck.status === 'departed';
+  const speedKmh = departed || truck.status === 'scheduled' ? 0 : Math.round(truckMotionAt(id, simTimeMs).speed * 3.6);
+  const onboard = onboardPallets(site, id);
   return (
     <>
-      <Field label="车辆编号" value={b.truck.code} testId="detail-code" />
-      <Field label="承运商" value={b.truck.carrier} testId="detail-carrier" />
-      <Field label="司机" value={b.truck.driver} testId="detail-driver" />
+      <Field label="车辆编号" value={truck.code} testId="detail-code" />
+      <Field label="承运商" value={truck.carrier} testId="detail-carrier" />
+      <Field label="司机" value={truck.driver} testId="detail-driver" />
       <Field
         label="作业状态"
-        value={<Pill tone={TRUCK_TONE[b.truck.status]}>{TRUCK_STATUS_LABEL[b.truck.status]}</Pill>}
+        value={<Pill tone={TRUCK_TONE[truck.status]}>{TRUCK_STATUS_LABEL[truck.status]}</Pill>}
         testId="detail-status"
       />
-      <Field label="入库单号" value={b.truck.orderId} testId="detail-order" />
-      <Field label="目标月台" value="1 号月台" testId="detail-target-dock" />
+      <Field label="入库单号" value={truck.orderId} testId="detail-order" />
+      <Field label="目标月台" value={entityName(truck.targetDockId)} testId="detail-target-dock" />
       <Field label="速度" value={`${speedKmh} km/h`} testId="detail-speed" />
-      <Field label="车上托数 / 总托数" value={`${onboardCount(b)} / ${b.order.totalPallets}`} testId="detail-onboard" />
+      <Field label="车上托数 / 总托数" value={`${onboardCount(site, id)} / ${order.totalPallets}`} testId="detail-onboard" />
       <Field
         label="车上托盘"
         value={
@@ -102,7 +173,7 @@ function TruckDetail({ b, simTimeMs }: { b: BusinessState; simTimeMs: number }) 
         }
         testId="detail-onboard-pallets"
       />
-      <Field label="预计剩余时间" value={`${remainingSeconds(simTimeMs)} 秒`} testId="detail-eta" />
+      <Field label="预计剩余时间" value={`${remainingSeconds(id, simTimeMs)} 秒`} testId="detail-eta" />
       {departed && (
         <div
           className="mt-2 rounded-xl bg-emerald-50/80 px-3 py-2 text-xs text-emerald-800 ring-1 ring-inset ring-emerald-200"
@@ -110,7 +181,7 @@ function TruckDetail({ b, simTimeMs }: { b: BusinessState; simTimeMs: number }) 
         >
           <div className="font-semibold">完成记录</div>
           <div className="mt-0.5">
-            入库单 {b.order.id} · {ORDER_STATUS_LABEL[b.order.status]} · 已收 {receivedCount(b)}/{b.order.totalPallets} 托
+            入库单 {order.id} · {ORDER_STATUS_LABEL[order.status]} · 已收 {receivedCount(order)}/{order.totalPallets} 托
           </div>
         </div>
       )}
@@ -118,18 +189,18 @@ function TruckDetail({ b, simTimeMs }: { b: BusinessState; simTimeMs: number }) 
   );
 }
 
-function ForkliftDetail({ b }: { b: BusinessState }) {
-  const carried = carriedPallet(b);
+function ForkliftDetail({ site }: { site: SiteState }) {
+  const carried = carriedPallet(site);
   return (
     <>
-      <Field label="编号" value={b.forklift.code} testId="detail-code" />
-      <Field label="司机" value={b.forklift.driver} testId="detail-driver" />
+      <Field label="编号" value={site.forklift.code} testId="detail-code" />
+      <Field label="司机" value={site.forklift.driver} testId="detail-driver" />
       <Field
         label="状态"
-        value={<Pill tone={FORKLIFT_TONE[b.forklift.status]}>{FORKLIFT_STATUS_LABEL[b.forklift.status]}</Pill>}
+        value={<Pill tone={FORKLIFT_TONE[site.forklift.status]}>{FORKLIFT_STATUS_LABEL[site.forklift.status]}</Pill>}
         testId="detail-status"
       />
-      <Field label="当前任务" value={forkliftTask(b)} testId="detail-task" />
+      <Field label="当前任务" value={forkliftTask(site)} testId="detail-task" />
       <Field
         label="载货托盘"
         value={carried ? <PalletChip id={carried.id} code={carried.code} testId={`forklift-${carried.id}`} /> : null}
@@ -139,8 +210,8 @@ function ForkliftDetail({ b }: { b: BusinessState }) {
   );
 }
 
-function PalletDetail({ b, id }: { b: BusinessState; id: EntityId }) {
-  const pallet = b.pallets[id as PalletId];
+function PalletDetail({ site, id }: { site: SiteState; id: PalletId }) {
+  const pallet = site.pallets[id];
   return (
     <>
       <Field label="托盘号" value={pallet.code} testId="detail-code" />
@@ -148,10 +219,10 @@ function PalletDetail({ b, id }: { b: BusinessState; id: EntityId }) {
       <Field label="货品" value={pallet.goods} testId="detail-goods" />
       <Field label="数量" value={`${pallet.boxes} 箱`} testId="detail-boxes" />
       <Field label="重量" value={`${pallet.weightKg} kg`} testId="detail-weight" />
-      <Field label="当前位置" value={PALLET_LOCATION_LABEL[pallet.location]} testId="detail-location" />
+      <Field label="当前位置" value={locationText(site, id)} testId="detail-location" />
       <Field
         label="入库状态"
-        value={<Pill tone={PALLET_TONE[pallet.location]}>{PALLET_INBOUND_STATUS_LABEL[pallet.location]}</Pill>}
+        value={<Pill tone={palletTone(pallet.location)}>{palletInboundStatusLabel(pallet.location)}</Pill>}
         testId="detail-inbound-status"
       />
     </>
@@ -163,12 +234,36 @@ export function DetailPanel() {
   const b = useSimStore((s) => s.business);
   const simTimeMs = useSimStore((s) => s.simTimeMs);
 
+  const kind = entityKind(id);
+  const siteId = siteOf(id) as SiteId | null;
+  const site = siteId ? b.sites[siteId] : null;
+
   let headTone: Tone = 'blue';
-  if (id === 'warehouse') headTone = 'green';
-  else if (id === 'dock-1' || id === 'dock-2') headTone = DOCK_TONE[b.docks[id].status];
-  else if (id === 'truck-1') headTone = TRUCK_TONE[b.truck.status];
-  else if (id === 'forklift-1') headTone = FORKLIFT_TONE[b.forklift.status];
-  else headTone = PALLET_TONE[b.pallets[id].location];
+  let headStatus = '';
+  if (kind === 'campus') {
+    headTone = 'green';
+    headStatus = '运行中';
+  } else if (site) {
+    if (kind === 'warehouse') {
+      headTone = 'green';
+      headStatus = '运行中';
+    } else if (kind === 'dock') {
+      const dock = site.docks[id as DockId];
+      headTone = DOCK_TONE[dock.status];
+      headStatus = DOCK_STATUS_LABEL[dock.status];
+    } else if (kind === 'truck') {
+      const truck = site.trucks[id as TruckId];
+      headTone = TRUCK_TONE[truck.status];
+      headStatus = TRUCK_STATUS_LABEL[truck.status];
+    } else if (kind === 'forklift') {
+      headTone = FORKLIFT_TONE[site.forklift.status];
+      headStatus = FORKLIFT_STATUS_LABEL[site.forklift.status];
+    } else {
+      const pallet = site.pallets[id as PalletId];
+      headTone = palletTone(pallet.location);
+      headStatus = palletInboundStatusLabel(pallet.location);
+    }
+  }
 
   return (
     <aside
@@ -185,32 +280,23 @@ export function DetailPanel() {
         </div>
         <div className="min-w-0 flex-1">
           <div className="text-xs text-slate-400" data-testid="detail-type">
-            {ENTITY_TYPE_LABEL[id]}
+            {entityTypeLabel(id)}
           </div>
           <div className="truncate text-base font-bold text-slate-900" data-testid="detail-title">
-            {ENTITY_NAME[id]}
+            {entityName(id)}
           </div>
         </div>
         <Pill tone={headTone}>
-          <span data-testid="detail-head-status">
-            {id === 'warehouse'
-              ? '运行中'
-              : id === 'dock-1' || id === 'dock-2'
-                ? DOCK_STATUS_LABEL[b.docks[id].status]
-                : id === 'truck-1'
-                  ? TRUCK_STATUS_LABEL[b.truck.status]
-                  : id === 'forklift-1'
-                    ? FORKLIFT_STATUS_LABEL[b.forklift.status]
-                    : PALLET_INBOUND_STATUS_LABEL[b.pallets[id].location]}
-          </span>
+          <span data-testid="detail-head-status">{headStatus}</span>
         </Pill>
       </div>
       <div className="thin-scroll divide-y divide-slate-50 overflow-y-auto px-4 py-1.5">
-        {id === 'warehouse' && <WarehouseDetail b={b} />}
-        {(id === 'dock-1' || id === 'dock-2') && <DockDetail b={b} id={id} />}
-        {id === 'truck-1' && <TruckDetail b={b} simTimeMs={simTimeMs} />}
-        {id === 'forklift-1' && <ForkliftDetail b={b} />}
-        {(id === 'pallet-1' || id === 'pallet-2') && <PalletDetail b={b} id={id} />}
+        {kind === 'campus' && <CampusDetail b={b} />}
+        {site && kind === 'warehouse' && <WarehouseDetail site={site} />}
+        {site && kind === 'dock' && <DockDetail site={site} id={id as DockId} />}
+        {site && kind === 'truck' && <TruckDetail site={site} id={id as TruckId} simTimeMs={simTimeMs} />}
+        {site && kind === 'forklift' && <ForkliftDetail site={site} />}
+        {site && kind === 'pallet' && <PalletDetail site={site} id={id as PalletId} />}
       </div>
     </aside>
   );

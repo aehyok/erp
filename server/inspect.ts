@@ -1,5 +1,8 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SITE_IDS } from '../src/domain/types.ts';
+import { entityName } from '../src/domain/labels.ts';
+import { stock, stockTotal } from '../src/domain/inbound.ts';
 import { openDatabase } from './db';
 import { WarehouseRepository } from './repository';
 
@@ -12,9 +15,22 @@ const repo = new WarehouseRepository(db);
 
 const state = repo.getState();
 console.log(`数据库：${path}`);
-console.log(
- `当前状态：卡车 ${state.truck.code}（${state.truck.status}），叉车 ${state.forklift.code}（${state.forklift.status}），` +
-    `入库单 ${state.order.id}（${state.order.status}，已收 ${state.order.receivedPalletIds.length}/${state.order.totalPallets}）`,
+console.log(`园区库存：${stockTotal(state)} 托`);
+console.table(
+  SITE_IDS.map((siteId) => {
+    const site = state.sites[siteId];
+    return {
+      仓库: site.warehouse.name,
+      库存: stock(site),
+      叉车: `${site.forklift.code}（${site.forklift.status}）`,
+      卡车: Object.values(site.trucks)
+        .map((t) => `${t.code} ${t.status}`)
+        .join('，'),
+      入库单: Object.values(site.orders)
+        .map((o) => `${o.id} ${o.status} ${o.receivedPalletIds.length}/${o.totalPallets}`)
+        .join('，'),
+    };
+  }),
 );
 const counts = repo.counts();
 console.log(`记录数：运行 ${counts.runs} 次，事件 ${counts.events} 条，库存流水 ${counts.ledger} 条`);
@@ -42,6 +58,7 @@ if (runs.length > 0) {
       事件: e.eventId,
       类型: e.type,
       模拟秒: e.simTimeMs / 1000,
+      仓库: e.siteId ? entityName(`warehouse-${e.siteId}`).slice(-3) : '—',
       生效: e.changed ? '是' : '否',
       说明: e.reason ?? '',
     })),
@@ -51,6 +68,7 @@ if (runs.length > 0) {
     repo.listLedger(latest.id).map((l) => ({
       事件: l.eventId,
       模拟秒: l.simTimeMs / 1000,
+      仓库: entityName(l.warehouseId as `warehouse-${(typeof SITE_IDS)[number]}`).slice(-3),
       入库单: l.orderId,
       托盘: l.palletId,
       变动前: l.stockBefore,

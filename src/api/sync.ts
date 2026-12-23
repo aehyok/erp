@@ -48,6 +48,9 @@ export function useSyncStore<T>(selector: (state: SyncState) => T): T {
 
 function toIncoming(record: ProcessedEventRecord): IncomingEvent {
   const event: IncomingEvent = { eventId: record.eventId, type: record.type, simTimeMs: record.simTimeMs };
+  if (record.siteId) event.siteId = record.siteId;
+  if (record.truckId) event.truckId = record.truckId;
+  if (record.forkliftId) event.forkliftId = record.forkliftId;
   if (record.palletId) event.palletId = record.palletId;
   if (record.slot) event.slot = record.slot;
   if (record.reattach) event.reattachDistance = record.reattach.distance;

@@ -1,9 +1,11 @@
 import gsap from 'gsap';
 import * as THREE from 'three';
-import type { EntityId, PalletId } from '../domain/types';
-import { isMovableEntity } from '../domain/types';
+import type { EntityId, EntityKind, PalletId, TruckId } from '../domain/types';
+import { CAMPUS_ID, SITE_IDS, entityKind, isMovableEntity, siteOf } from '../domain/types';
+import type { SiteId } from '../domain/types';
+import { truckOfOrder } from '../domain/inbound';
 import type { CameraMode, SimStore } from '../stores/simStore';
-import { SCENE, STANDBY_POSE, TRUCK_DIM, TRUCK_START_POSE } from '../simulation/layout';
+import { SCENE, SITE_OFFSET, SLOT_COUNT, STANDBY_POSE, TRUCK_DIM, TRUCK_HOLD_POSE, slotPosition } from '../simulation/layout';
 import type { CameraRig } from './cameraRig';
 import type { World } from './world';
 
@@ -14,11 +16,11 @@ import type { World } from './world';
 const D2R = Math.PI / 180;
 
 export const OVERVIEW_POSE = {
-  focus: new THREE.Vector3(-1, 0, 12),
-  azimuthDeg: 45,
-  elevationDeg: 32,
+  focus: new THREE.Vector3((SITE_OFFSET.a + SITE_OFFSET.c) / 2, 0, 10),
+  azimuthDeg: 24,
+  elevationDeg: 34,
   /** 距离上限；实际距离按视口求解，保证关键对象都在可见区域内 */
-  maxDistance: 130,
+  maxDistance: 380,
 } as const;
 
 export const TRANSITION_SECONDS = 0.9;
@@ -30,23 +32,30 @@ export interface Insets {
   bottom: number;
 }
 
-/** 全景必须容纳的关键点：仓库外廓、月台、收货区、待命区、卡车起点 */
+/** 全景必须容纳的关键点：三座仓库的外廓、月台、收货区、待命区和大门外排队位 */
 function overviewKeyPoints(): THREE.Vector3[] {
   const w = SCENE.warehouse;
   const pts: THREE.Vector3[] = [];
-  for (const x of [w.xMin, w.xMax]) {
-    for (const z of [w.zMin, w.zMax]) {
-      pts.push(new THREE.Vector3(x, 0, z), new THREE.Vector3(x, w.wallHeight + 1.9, z));
+  for (const siteId of SITE_IDS) {
+    const ox = SITE_OFFSET[siteId];
+    for (const x of [w.xMin, w.xMax]) {
+      for (const z of [w.zMin, w.zMax]) {
+        pts.push(new THREE.Vector3(ox + x, 0, z), new THREE.Vector3(ox + x, w.wallHeight + 1.9, z));
+      }
     }
-  }
-  for (const id of ['dock-1', 'dock-2'] as const) pts.push(new THREE.Vector3(SCENE.docks[id].x, 0, w.zMax));
-  pts.push(new THREE.Vector3(4, 0, 6.5), new THREE.Vector3(STANDBY_POSE.x, 0, STANDBY_POSE.z + 1.7));
-  const s = Math.sin(TRUCK_START_POSE.heading);
-  const c = Math.cos(TRUCK_START_POSE.heading);
-  for (const lz of [0, TRUCK_DIM.length]) {
-    for (const lx of [-TRUCK_DIM.halfWidth, TRUCK_DIM.halfWidth]) {
-      for (const y of [0, TRUCK_DIM.roofY]) {
-        pts.push(new THREE.Vector3(TRUCK_START_POSE.x + c * lx + s * lz, y, TRUCK_START_POSE.z - s * lx + c * lz));
+    for (const n of [1, 2] as const) pts.push(new THREE.Vector3(ox + SCENE.docks[n].x, 0, w.zMax));
+    for (let i = 0; i < SLOT_COUNT; i++) {
+      const s = slotPosition(i);
+      pts.push(new THREE.Vector3(ox + s.x, 0, s.z));
+    }
+    pts.push(new THREE.Vector3(ox + STANDBY_POSE.x, 0, STANDBY_POSE.z + 1.7));
+    const s = Math.sin(TRUCK_HOLD_POSE.heading);
+    const c = Math.cos(TRUCK_HOLD_POSE.heading);
+    for (const lz of [0, TRUCK_DIM.length]) {
+      for (const lx of [-TRUCK_DIM.halfWidth, TRUCK_DIM.halfWidth]) {
+        for (const y of [0, TRUCK_DIM.roofY]) {
+          pts.push(new THREE.Vector3(ox + TRUCK_HOLD_POSE.x + c * lx + s * lz, y, TRUCK_HOLD_POSE.z - s * lx + c * lz));
+        }
       }
     }
   }
@@ -92,14 +101,13 @@ function fitOverviewDistance(camera: THREE.PerspectiveCamera, width: number, hei
 }
 
 /** 聚焦时的取景距离和仰角；水平视角沿用当前镜头 */
-const FRAMING: Record<EntityId, { distance: number; elevationDeg: number }> = {
+const FRAMING: Record<EntityKind, { distance: number; elevationDeg: number }> = {
+  campus: { distance: 300, elevationDeg: 34 },
   warehouse: { distance: 124, elevationDeg: 36 },
-  'dock-1': { distance: 44, elevationDeg: 30 },
-  'dock-2': { distance: 44, elevationDeg: 30 },
-  'truck-1': { distance: 42, elevationDeg: 30 },
-  'forklift-1': { distance: 26, elevationDeg: 32 },
-  'pallet-1': { distance: 16, elevationDeg: 34 },
-  'pallet-2': { distance: 16, elevationDeg: 34 },
+  dock: { distance: 44, elevationDeg: 30 },
+  truck: { distance: 42, elevationDeg: 30 },
+  forklift: { distance: 26, elevationDeg: 32 },
+  pallet: { distance: 16, elevationDeg: 34 },
 };
 
 /** 水平角从 +Z 轴起算、转向 +X 为正；仰角为镜头相对焦点的抬升角 */
@@ -146,15 +154,21 @@ export class CameraController {
 
   /** 选中对象：过渡到对象处。车厢内的托盘改为聚焦并跟随所属卡车 */
   focusOn(id: EntityId): void {
+    if (id === CAMPUS_ID) {
+      this.beginTransition(null);
+      return;
+    }
     const business = this.store.getState().business;
-    if (id === 'truck-1' && business.truck.status === 'departed') {
+    const site = business.sites[siteOf(id) as SiteId];
+    const kind = entityKind(id);
+    if (kind === 'truck' && site.trucks[id as TruckId].status === 'departed') {
       // 已离场的卡车只打开历史详情：取消原有过渡或跟随，镜头不动
       this.cancelToFree();
       return;
     }
     let target: EntityId = id;
-    if ((id === 'pallet-1' || id === 'pallet-2') && business.pallets[id].location === 'truck') {
-      target = 'truck-1';
+    if (kind === 'pallet' && site.pallets[id as PalletId].location === 'truck') {
+      target = truckOfOrder(site, site.pallets[id as PalletId].orderId);
     }
     this.beginTransition(target);
   }
@@ -188,8 +202,10 @@ export class CameraController {
 
   /** 托盘被叉取：若正在跟随或过渡到所属卡车，自动改为跟随托盘本身 */
   onPalletPicked(palletId: PalletId): void {
-    if (this.store.getState().selectedId !== palletId) return;
-    if (this.targetId !== 'truck-1') return;
+    const s = this.store.getState();
+    if (s.selectedId !== palletId) return;
+    const site = s.business.sites[siteOf(palletId) as SiteId];
+    if (this.targetId !== truckOfOrder(site, site.pallets[palletId].orderId)) return;
     if (this.mode === 'follow') {
       // 跟随中：镜头过渡到托盘取景，过渡结束后跟随托盘
       this.beginTransition(palletId);
@@ -200,12 +216,12 @@ export class CameraController {
     }
   }
 
-  /** 卡车出园移除：取消过渡或跟随，镜头回到全景；选中卡车时详情恢复仓库 */
-  onTruckRemoved(): void {
-    if (this.store.getState().selectedId === 'truck-1') {
-      this.store.getState().select('warehouse', 'auto');
+  /** 卡车出园移除：取消过渡或跟随，镜头回到全景；选中卡车时详情恢复园区 */
+  onTruckRemoved(truckId: TruckId): void {
+    if (this.store.getState().selectedId === truckId) {
+      this.store.getState().select(CAMPUS_ID, 'auto');
     }
-    if (this.targetId === 'truck-1') this.goToOverview();
+    if (this.targetId === truckId) this.goToOverview();
   }
 
   /** 立即回到全景（重置时使用） */
@@ -306,7 +322,7 @@ export class CameraController {
     }
     const id = this.targetId;
     if (!id) return;
-    const framing = FRAMING[id];
+    const framing = FRAMING[entityKind(id)];
     this.world.getFocus(id, this.endFocus);
     // 水平视角取自过渡起点，避免插值过程中终点漂移
     const azimuth = Math.atan2(this.startPos.x - this.startFocus.x, this.startPos.z - this.startFocus.z);

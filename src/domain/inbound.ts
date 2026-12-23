@@ -6,9 +6,9 @@ import type {
   PalletId,
   PalletLocation,
   TruckStatus,
-} from './types';
-import { PALLET_IDS } from './types';
-import { ORDER_STATUS_LABEL, TRUCK_STATUS_LABEL } from './labels';
+} from './types.ts';
+import { PALLET_IDS } from './types.ts';
+import { ORDER_STATUS_LABEL, TRUCK_STATUS_LABEL } from './labels.ts';
 
 // 入库规则：纯函数。每个事件只在合法状态下生效，重复事件和非法转换原样返回。
 

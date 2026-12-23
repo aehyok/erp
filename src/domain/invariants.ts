@@ -1,6 +1,6 @@
-import type { BusinessState } from './types';
-import { PALLET_IDS } from './types';
-import { receivedCount, stock, todayInbound } from './inbound';
+import type { BusinessState } from './types.ts';
+import { PALLET_IDS } from './types.ts';
+import { receivedCount, stock, todayInbound } from './inbound.ts';
 
 // 每次业务事件处理后检查。返回违反项的说明，空数组表示全部满足。
 

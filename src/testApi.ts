@@ -5,6 +5,7 @@ import { engine } from './simulation/engineInstance';
 import { forkliftMotionAt, truckMotionAt } from './simulation/routes';
 import { simStore } from './stores/simStore';
 import { uiStore } from './stores/uiStore';
+import { syncStore } from './api/sync';
 import type { SceneRuntime } from './scene/sceneRuntime';
 
 // 浏览器测试接口：仅开发和测试构建可用，生产构建不安装。
@@ -171,6 +172,11 @@ function createApi() {
 
     getQuality() {
       return view().getQuality();
+    },
+
+    /** 数据同步状态：是否启用、连接状态、运行编号、已上报和待上报事件数 */
+    getSyncState() {
+      return { ...syncStore.getState() };
     },
 
     /** 最近一帧的绘制调用数、三角形数等渲染统计 */

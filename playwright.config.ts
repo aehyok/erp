@@ -20,8 +20,14 @@ export default defineConfig({
   projects: [
     {
       name: 'regression',
-      testIgnore: /prod-smoke\.spec\.ts/,
+      testIgnore: /(prod-smoke|api)\.spec\.ts/,
       use: { ...devices['Desktop Chrome'], viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 },
+    },
+    {
+      // 接口端到端：独立的开发服务器（5175 端口）和独立的测试数据库
+      name: 'api',
+      testMatch: /api\.spec\.ts/,
+      use: { baseURL: 'http://localhost:5175', ...devices['Desktop Chrome'], viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 },
     },
     {
       // 生产构建冒烟测试：没有测试接口，按真实时间运行
@@ -38,10 +44,20 @@ export default defineConfig({
       timeout: 120_000,
     },
     {
-      command: 'pnpm run build && pnpm exec vite preview --port 4173 --strictPort --host 127.0.0.1',
+      // 5173 上可能已有开发服务器：Vite 8 不允许同一项目同时跑两个，需要 --bypass-lock
+      command: 'pnpm exec vite --port 5175 --strictPort --host 127.0.0.1 --bypass-lock',
+      url: 'http://localhost:5175',
+      reuseExistingServer: false,
+      env: { DB_PATH: 'data/e2e-test.db', VITE_CACHE_DIR: 'node_modules/.vite-e2e' },
+      timeout: 120_000,
+    },
+    {
+      // 生产服务：同一个进程提供 /api 和静态页面
+      command: 'pnpm run build && pnpm start',
       url: 'http://127.0.0.1:4173',
       // 每次都重新构建，保证测的是当前代码的产物
       reuseExistingServer: false,
+      env: { DB_PATH: 'data/e2e-test.db' },
       timeout: 240_000,
     },
   ],

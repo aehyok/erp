@@ -13,7 +13,7 @@ export const INSTALL_TIME = new Date('2026-01-01T08:00:00Z');
 export const PAUSE_TIME = new Date(INSTALL_TIME.getTime() + 60_000);
 
 /** 打开页面并接管两套时钟：浏览器时间停在固定时刻，由测试显式推进 */
-export async function boot(page: Page, query = '?quality=0'): Promise<void> {
+export async function boot(page: Page, query = '?quality=0&sync=0'): Promise<void> {
   await page.clock.install({ time: INSTALL_TIME });
   // 先暂停再导航：页面加载全程浏览器时间冻结，不受真实耗时影响
   await page.clock.pauseAt(PAUSE_TIME);

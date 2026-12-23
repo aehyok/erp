@@ -10,6 +10,7 @@ import { TimelinePanel } from './components/TimelinePanel';
 import { TopBar } from './components/TopBar';
 import { SceneView } from './scene/SceneView';
 import { uiStore } from './stores/uiStore';
+import { sync } from './api/sync';
 
 export default function App() {
   const [sceneKey, setSceneKey] = useState(0);
@@ -19,6 +20,12 @@ export default function App() {
   const [contextLost, setContextLost] = useState(false);
 
   useKeyboardShortcuts();
+
+  // 数据同步：把业务事件上报给后端写入数据库（?sync=0 时关闭）
+  useEffect(() => {
+    sync.start();
+    return () => sync.stop();
+  }, []);
 
   // 先让「正在加载场景…」提示绘制出来，再挂载场景组件（场景初始化是同步的）
   useEffect(() => {

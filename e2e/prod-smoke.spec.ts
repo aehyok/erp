@@ -104,6 +104,20 @@ test('生产构建：无外部请求、无测试接口、演示可完整运行�
   });
   expect(await readGlobals()).toEqual({ testApi: 'undefined', measure: 'undefined' });
 
+  // 后端已收到完整事件：数据库里的状态与页面一致
+  const readApiKpis = () =>
+    page.evaluate(async () => {
+      const response = await fetch('/api/state');
+      return (await response.json()) as { kpis: { stock: number; vehiclesOnSite: number; occupiedDocks: number; todayInbound: number } };
+    });
+  await expect.poll(async () => (await readApiKpis()).kpis, { timeout: 30_000 }).toEqual({
+    stock: 122,
+    vehiclesOnSite: 0,
+    occupiedDocks: 0,
+    todayInbound: 2,
+  });
+  await expect(page.getByTestId('sync-status')).toHaveAttribute('data-status', 'online');
+
   // 页面可见文字和标题不含参考录屏中的品牌名称
   const bodyText = await page.evaluate(() => document.body.innerText);
   const title = await page.title();

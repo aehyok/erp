@@ -1,4 +1,4 @@
-import type { BusinessState } from '../domain/types';
+import type { BusinessState } from '../domain/types.ts';
 
 // 模拟初始数据，名称均为虚构。每次重置都从这里重新生成，不复用旧对象。
 

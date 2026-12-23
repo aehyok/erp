@@ -1,4 +1,4 @@
-import type { BusinessState, BizEvent, DemoStatus, PalletId } from '../domain/types';
+import type { BusinessState, BizEvent, DemoStatus, PalletId, ReceivingSlotId } from '../domain/types';
 import { applyBusinessEvent } from '../domain/inbound';
 import { checkInvariants } from '../domain/invariants';
 import { EVENT_TABLE } from './events';
@@ -59,6 +59,10 @@ export interface ProcessedEventRecord {
   reason: string | null;
   reattach: ReattachRecord | null;
   violations: string[];
+  /** 叉取和落位事件涉及的托盘 */
+  palletId?: PalletId;
+  /** 落位事件的目标收货位 */
+  slot?: ReceivingSlotId;
 }
 
 export interface WorldPort {
@@ -84,6 +88,9 @@ export interface EngineHooks {
   onDefect?(record: ProcessedEventRecord): void;
 }
 
+/** 事件订阅者：每个已处理事件调用一次 */
+export type EngineListener = (record: ProcessedEventRecord) => void;
+
 const IS_PROD = import.meta.env?.PROD === true;
 
 export class SimulationEngine {
@@ -94,6 +101,8 @@ export class SimulationEngine {
   hooks: EngineHooks = {};
   /** 开发和测试构建：不变量或对准检查失败时抛出错误 */
   strict = !IS_PROD;
+  /** 事件订阅者：与 hooks 互不影响，可在运行中随时订阅和取消 */
+  private readonly listeners = new Set<EngineListener>();
 
   private nextIndex = 0;
   private store: EngineStorePort | null = null;
@@ -104,6 +113,14 @@ export class SimulationEngine {
   bind(store: EngineStorePort, world: WorldPort | null = null): void {
     this.store = store;
     this.world = world;
+  }
+
+  /** 订阅已处理的事件。返回取消订阅函数 */
+  subscribe(listener: EngineListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
   setWorld(world: WorldPort | null): void {
@@ -250,6 +267,8 @@ export class SimulationEngine {
       reason: result.reason,
       reattach,
       violations,
+      ...(event.type === 'pick' || event.type === 'place' ? { palletId: event.palletId } : {}),
+      ...(event.type === 'place' ? { slot: event.slot } : {}),
     };
     this.log.push(record);
     if (event === EVENT_TABLE[this.nextIndex]) this.nextIndex++;
@@ -260,6 +279,13 @@ export class SimulationEngine {
       if (event.type === 'truck-exit') this.hooks.onTruckRemoved?.();
     }
     this.hooks.onEvent?.(record);
+    for (const listener of this.listeners) {
+      try {
+        listener(record);
+      } catch (error) {
+        console.error('[模拟引擎] 事件订阅者抛出错误', error);
+      }
+    }
 
     if (violations.length > 0 || (reattach && !reattach.ok)) {
       this.reportDefect(record);

@@ -8,5 +8,7 @@ blob-report/
 *.local
 *.log
 measure-result.json
+# 本地 SQLite 数据库文件（运行时生成）
+data/
 # 参考录屏：体积大，仅供本地对照，不纳入版本库
 *.mp4

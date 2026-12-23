@@ -2,16 +2,19 @@
   "name": "warehouse-3d-dashboard",
   "private": true,
   "version": "0.1.0",
-  "description": "3D 仓储看板 v0.1：本地浏览器演示，数据来自模拟器",
+  "description": "3D 仓储看板 v0.1：本地浏览器演示，模拟器驱动，事件经后端写入 SQLite",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview",
+    "start": "tsx server/index.ts",
+    "preview": "tsx server/index.ts",
+    "db:summary": "tsx server/inspect.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+    "test:e2e:api": "playwright test --project=api",
     "test:e2e:prod": "playwright test --project=prod-smoke"
   },
   "dependencies": {
@@ -19,6 +22,7 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "three": "0.188.0",
+    "tsx": "4.23.16",
     "zustand": "5.1.1"
   },
   "devDependencies": {

@@ -1,0 +1,61 @@
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openDatabase } from './db';
+import { WarehouseRepository } from './repository';
+
+// 查看数据库内容：pnpm db:summary [数据库路径]
+
+const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const path = process.argv[2] ?? process.env.DB_PATH ?? resolve(ROOT, 'data', 'warehouse.db');
+const db = openDatabase(path);
+const repo = new WarehouseRepository(db);
+
+const state = repo.getState();
+console.log(`数据库：${path}`);
+console.log(
+ `当前状态：卡车 ${state.truck.code}（${state.truck.status}），叉车 ${state.forklift.code}（${state.forklift.status}），` +
+    `入库单 ${state.order.id}（${state.order.status}，已收 ${state.order.receivedPalletIds.length}/${state.order.totalPallets}）`,
+);
+const counts = repo.counts();
+console.log(`记录数：运行 ${counts.runs} 次，事件 ${counts.events} 条，库存流水 ${counts.ledger} 条`);
+
+const runs = repo.listRuns(5);
+if (runs.length > 0) {
+  console.log('\n最近 5 次运行：');
+  console.table(
+    runs.map((r) => ({
+      运行: r.id,
+      状态: r.status,
+      开始: r.startedAt,
+      结束: r.endedAt ?? '—',
+      模拟秒: r.simTimeMs / 1000,
+      起始库存: r.stockStart,
+      结束库存: r.stockEnd ?? '—',
+      事件数: r.eventCount,
+    })),
+  );
+  const latest = runs[0];
+  console.log(`运行 ${latest.id} 的事件：`);
+  console.table(
+    repo.listEvents(latest.id, 50).map((e) => ({
+      序号: e.seq,
+      事件: e.eventId,
+      类型: e.type,
+      模拟秒: e.simTimeMs / 1000,
+      生效: e.changed ? '是' : '否',
+      说明: e.reason ?? '',
+    })),
+  );
+  console.log(`运行 ${latest.id} 的库存流水：`);
+  console.table(
+    repo.listLedger(latest.id).map((l) => ({
+      事件: l.eventId,
+      模拟秒: l.simTimeMs / 1000,
+      入库单: l.orderId,
+      托盘: l.palletId,
+      变动前: l.stockBefore,
+      变动后: l.stockAfter,
+    })),
+  );
+}
+db.close();

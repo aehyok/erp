@@ -391,6 +391,7 @@ export class World implements WorldPort {
     const mDark = this.trackMat(std(PALETTE.dark));
     const mInterior = this.trackMat(std(PALETTE.interior, { roughness: 1 }));
     const mMetal = this.trackMat(std(PALETTE.metal, { metalness: 0.3, roughness: 0.6 }));
+    const mGlass = this.trackMat(std(PALETTE.glass, { roughness: 0.25, metalness: 0.3 }));
 
     // 地面
     const ground = new THREE.Mesh(this.track(new THREE.PlaneGeometry(700, 700)), mGround);
@@ -487,6 +488,19 @@ export class World implements WorldPort {
     }
     // 屋脊
     warehouse.add(this.box(W + 1.3, 0.2, 0.5, mBlueDark, cx, H + rise + 0.2, cz));
+    // 屋脊通风器
+    for (const vx of [-12, 0, 12]) warehouse.add(this.box(2.4, 0.5, 1.3, mBlueDark, vx, H + rise + 0.55, cz));
+    // 前墙竖向压型板肋条（避开仓门和名称牌）
+    for (let rx = w.xMin + 2.5; rx < w.xMax - 1; rx += 2.5) {
+      if (Math.abs(rx - d1) < 2.6 || Math.abs(rx - d2) < 2.6 || Math.abs(rx - cx) < 4.6) continue;
+      warehouse.add(this.box(0.08, H - 1.5, 0.05, mWallShade, rx, 0.9 + (H - 1.5) / 2, w.zMax + 0.025, { cast: false }));
+    }
+    // 右侧墙高窗
+    for (let wz = w.zMin + 2.4; wz < w.zMax - 1.6; wz += 2.6) {
+      warehouse.add(this.box(0.06, 0.9, 1.7, mGlass, w.xMax + 0.02, 5.3, wz, { cast: false }));
+    }
+    // 落水管
+    for (const px of [w.xMin + 0.4, w.xMax - 0.4]) warehouse.add(this.cylinder(0.07, H - 0.6, mMetal, px, (H - 0.6) / 2, w.zMax + 0.1));
     // 每个仓门上方的小雨棚
     for (const dx of [d1, d2]) {
       warehouse.add(this.box(5.4, 0.18, 2.6, mBlueLight, dx, door.height + 0.75, w.zMax + 1.3));
@@ -513,6 +527,10 @@ export class World implements WorldPort {
       // 防撞块
       dock.add(this.box(0.32, 0.7, 0.4, mDark, dx - 1.6, 0.95, w.zMax + 0.2));
       dock.add(this.box(0.32, 0.7, 0.4, mDark, dx + 1.6, 0.95, w.zMax + 0.2));
+      // 门封：洞口两侧和上方的深色密封垫，车尾靠台时贴近但不接触
+      dock.add(this.box(0.3, door.height, 0.3, mDark, dx - door.width / 2 + 0.15, door.height / 2, w.zMax + 0.15));
+      dock.add(this.box(0.3, door.height, 0.3, mDark, dx + door.width / 2 - 0.15, door.height / 2, w.zMax + 0.15));
+      dock.add(this.box(door.width, 0.35, 0.3, mDark, dx, door.height - 0.175, w.zMax + 0.15));
       // 月台地面与车道线
       dock.add(this.box(3.4, 0.012, 2.6, mWallShade, dx, 0.006, w.zMax + 1.3, { cast: false }));
       dock.add(this.box(0.14, 0.012, 11.4, mYellow, dx - 1.75, 0.006, w.zMax + 6.1, { cast: false }));
@@ -622,6 +640,8 @@ export class World implements WorldPort {
     // 门柱与门卫室
     group.add(this.box(0.5, 2.6, 0.5, mBlue, gx0, 1.3, y.zMax));
     group.add(this.box(0.5, 2.6, 0.5, mBlue, gx1, 1.3, y.zMax));
+    // 大门内的停止线
+    group.add(this.box(SCENE.gate.halfWidth * 2 - 1.2, 0.012, 0.3, mLine, SCENE.gate.x, 0.006, y.zMax - 0.9, { cast: false }));
     group.add(this.box(3.2, 2.6, 2.8, mWall, gx0 - 3.4, 1.3, y.zMax + 2.4));
     group.add(this.box(3.6, 0.22, 3.2, mBlue, gx0 - 3.4, 2.71, y.zMax + 2.4));
     group.add(this.box(3.22, 0.9, 1.6, mDark, gx0 - 3.4, 1.7, y.zMax + 2.4, { cast: false }));
@@ -675,7 +695,9 @@ export class World implements WorldPort {
     const mTire = this.trackMat(std(PALETTE.tire, { roughness: 0.95 }));
     const mLight = this.trackMat(std(0xfff6d6, { emissive: 0xfff1c0, emissiveIntensity: 0.35 }));
     const mTail = this.trackMat(std(0xe5484d, { emissive: 0x7a1c1f, emissiveIntensity: 0.3 }));
-    const materials = [mBody, mFloor, mBlue, mDark, mGlass, mTire, mLight, mTail];
+    const mMetal = this.trackMat(std(PALETTE.metal, { metalness: 0.4, roughness: 0.5 }));
+    const mMarker = this.trackMat(std(0xf59e0b, { emissive: 0xf59e0b, emissiveIntensity: 0.25 }));
+    const materials = [mBody, mFloor, mBlue, mDark, mGlass, mTire, mLight, mTail, mMetal, mMarker];
 
     const half = TRUCK_DIM.halfWidth;
     const T = 0.06;
@@ -707,13 +729,39 @@ export class World implements WorldPort {
     root.add(door);
     const doorStripe = this.box(0.02, 0.34, d.z1 - d.z0 - 0.1, mBlue, 0.035, y0 + 0.5 - (y0 + d.topY) / 2, 0, { cast: false });
     door.add(doorStripe);
-    // 驾驶室
+    // 尾门门缝、锁杆、后下部防护栏、侧面防护栏、支腿、挡泥板
+    root.add(this.box(0.03, H - 0.2, 0.02, mDark, 0, yc, -0.011, { cast: false }));
+    for (const bx of [-0.95, -0.35, 0.35, 0.95]) root.add(this.box(0.04, H - 0.3, 0.04, mMetal, bx, yc, -0.02, { cast: false }));
+    root.add(this.box(2.4, 0.12, 0.1, mDark, 0, 0.55, 0.06));
+    for (const sx of [1, -1]) {
+      root.add(this.box(0.04, 0.1, 2.4, mDark, sx * (half - 0.02), 0.62, 4.4));
+      root.add(this.box(0.12, 0.55, 0.12, mDark, sx * 0.8, 0.28, 5.8));
+      root.add(this.box(0.42, 0.5, 0.03, mDark, sx * 1.05, 0.5, 0.9, { cast: false }));
+    }
+    // 驾驶室：下部车身 + 上部座舱，前挡风玻璃略向后倾
     const cabZ = (TRUCK_DIM.cabStartZ + TRUCK_DIM.length) / 2;
     const cabLen = TRUCK_DIM.length - TRUCK_DIM.cabStartZ;
-    root.add(this.box(2.5, 2.3, cabLen, mBlue, 0, 1.95, cabZ));
-    root.add(this.box(2.3, 0.95, 0.06, mGlass, 0, 2.45, TRUCK_DIM.length + 0.01, { cast: false }));
-    root.add(this.box(0.06, 0.8, 1.3, mGlass, 1.26, 2.45, cabZ + 0.1, { cast: false }));
-    root.add(this.box(0.06, 0.8, 1.3, mGlass, -1.26, 2.45, cabZ + 0.1, { cast: false }));
+    root.add(this.box(2.5, 1.3, cabLen, mBlue, 0, 1.4, cabZ));
+    root.add(this.box(2.4, 1.05, cabLen - 0.35, mBlue, 0, 2.575, cabZ - 0.175));
+    const windshield = this.box(2.2, 1.0, 0.06, mGlass, 0, 2.55, 8.82, { cast: false });
+    windshield.rotation.x = -0.32;
+    root.add(windshield);
+    root.add(this.box(0.06, 0.7, 1.2, mGlass, 1.21, 2.6, 7.75, { cast: false }));
+    root.add(this.box(0.06, 0.7, 1.2, mGlass, -1.21, 2.6, 7.75, { cast: false }));
+    // 进气格栅
+    root.add(this.box(1.9, 0.5, 0.05, mDark, 0, 1.45, TRUCK_DIM.length + 0.01, { cast: false }));
+    // 后视镜
+    for (const sx of [1, -1]) {
+      root.add(this.box(0.24, 0.04, 0.04, mDark, sx * 1.3, 2.45, 8.5, { cast: false }));
+      root.add(this.box(0.06, 0.42, 0.2, mDark, sx * 1.42, 2.35, 8.52));
+    }
+    // 顶部导流罩与示廓灯
+    const deflector = this.box(2.3, 0.5, 1.1, mBlue, 0, 3.22, 7.5);
+    deflector.rotation.x = -0.35;
+    root.add(deflector);
+    for (const lx of [-0.9, 0, 0.9]) root.add(this.box(0.16, 0.07, 0.1, mMarker, lx, 3.14, 8.6, { cast: false }));
+    // 前轮挡泥板
+    for (const sx of [1, -1]) root.add(this.box(0.16, 0.1, 1.4, mDark, sx * 1.2, 1.08, 7.7));
     root.add(this.box(2.56, 0.36, 0.3, mDark, 0, 0.62, TRUCK_DIM.length - 0.1));
     root.add(this.box(0.42, 0.18, 0.05, mLight, 0.85, 0.98, TRUCK_DIM.length + 0.02, { cast: false }));
     root.add(this.box(0.42, 0.18, 0.05, mLight, -0.85, 0.98, TRUCK_DIM.length + 0.02, { cast: false }));
@@ -721,6 +769,7 @@ export class World implements WorldPort {
     root.add(this.box(0.3, 0.16, 0.05, mTail, -0.95, 0.78, -0.02, { cast: false }));
     // 车轮
     const wheelGeo = this.track(new THREE.CylinderGeometry(0.5, 0.5, 0.36, 22));
+    const hubGeo = this.track(new THREE.CylinderGeometry(0.24, 0.24, 0.38, 16));
     for (const wz of [1.5, 2.7, 7.7]) {
       for (const wx of [-1.05, 1.05]) {
         const wheel = new THREE.Mesh(wheelGeo, mTire);
@@ -728,6 +777,10 @@ export class World implements WorldPort {
         wheel.position.set(wx, 0.5, wz);
         wheel.castShadow = true;
         root.add(wheel);
+        const hub = new THREE.Mesh(hubGeo, mMetal);
+        hub.rotation.z = Math.PI / 2;
+        hub.position.set(wx, 0.5, wz);
+        root.add(hub);
       }
     }
     // 承运商名称（自有命名）：写在侧门上，随侧门一起滑动
@@ -755,6 +808,8 @@ export class World implements WorldPort {
     const mSeat = this.trackMat(std(0x2b3550));
     const mDriver = this.trackMat(std(0x3b82f6));
     const mSkin = this.trackMat(std(PALETTE.skin));
+    const mBeacon = this.trackMat(std(0xf59e0b, { emissive: 0xf59e0b, emissiveIntensity: 0.4 }));
+    const mTail = this.trackMat(std(0xe5484d, { emissive: 0x7a1c1f, emissiveIntensity: 0.3 }));
 
     // 车身与配重
     root.add(this.box(1.1, 0.72, 1.5, mBody, 0, 0.66, 0.2));
@@ -773,19 +828,34 @@ export class World implements WorldPort {
       root.add(this.box(0.07, 1.1, 0.07, mDark, px, 1.57, 0.78));
     }
     root.add(this.box(1.1, 0.07, 1.4, mDark, 0, 2.14, 0.14));
+    // 护顶架横梁与警示灯
+    for (const gz of [-0.2, 0.35]) root.add(this.box(1.1, 0.05, 0.05, mDark, 0, 2.14, gz));
+    root.add(this.cylinder(0.07, 0.12, mBeacon, 0.35, 2.24, -0.35));
+    // 尾灯
+    for (const sx of [1, -1]) root.add(this.box(0.12, 0.08, 0.03, mTail, sx * 0.4, 0.85, -0.66, { cast: false }));
     // 方向盘立柱
     root.add(this.box(0.08, 0.5, 0.08, mDark, 0, 1.2, 0.55));
+    const steering = new THREE.Mesh(this.track(new THREE.TorusGeometry(0.16, 0.025, 8, 20)), mDark);
+    steering.position.set(0, 1.5, 0.5);
+    steering.rotation.x = -1.0;
+    root.add(steering);
     // 门架
     for (const mx of [-0.38, 0.38]) root.add(this.box(0.1, 2.2, 0.1, mDark, mx, 1.25, 1.05));
     root.add(this.box(0.86, 0.1, 0.1, mDark, 0, 2.3, 1.05));
+    for (const my of [0.55, 1.6]) root.add(this.box(0.86, 0.08, 0.08, mDark, 0, my, 1.05));
+    for (const cx of [-0.2, 0.2]) root.add(this.box(0.03, 1.9, 0.03, mMetal, cx, 1.3, 1.02, { cast: false }));
     // 货叉架：随货叉高度上下移动
     const carriage = new THREE.Group();
     carriage.name = 'fork-carriage';
     root.add(carriage);
     carriage.add(this.box(0.9, 0.6, 0.06, mDark, 0, 0.3, 1.12));
+    // 挡货架
+    for (const bx of [-0.3, 0, 0.3]) carriage.add(this.box(0.04, 0.75, 0.04, mDark, bx, 0.95, 1.12));
+    carriage.add(this.box(0.9, 0.04, 0.04, mDark, 0, 1.32, 1.12));
     for (const fx of [-0.28, 0.28]) carriage.add(this.box(0.12, 0.05, 1.2, mMetal, fx, -0.025, 1.72));
     // 车轮
     const wheelGeo = this.track(new THREE.CylinderGeometry(0.3, 0.3, 0.22, 18));
+    const hubGeo = this.track(new THREE.CylinderGeometry(0.13, 0.13, 0.24, 12));
     for (const [wx, wz] of [
       [-0.55, 0],
       [0.55, 0],
@@ -797,6 +867,10 @@ export class World implements WorldPort {
       wheel.position.set(wx, 0.3, wz);
       wheel.castShadow = true;
       root.add(wheel);
+      const hub = new THREE.Mesh(hubGeo, mMetal);
+      hub.rotation.z = Math.PI / 2;
+      hub.position.set(wx, 0.3, wz);
+      root.add(hub);
     }
     const plate = this.textPlane('FL-01', 0.9, 0.3, 0.56, 0.72, 0.15, { color: '#1e2a44', px: 96, weight: 800 });
     if (plate) {
@@ -814,6 +888,7 @@ export class World implements WorldPort {
     const mCarton = this.trackMat(std(PALETTE.carton, { roughness: 0.9 }));
     const mTape = this.trackMat(std(PALETTE.tape, { roughness: 0.8 }));
     const mPlate = this.trackMat(std(PALETTE.white, { roughness: 0.6 }));
+    const mStrap = this.trackMat(std(PALETTE.blueDark, { roughness: 0.7 }));
 
     // 托盘底座：1.0（X）× 1.2（Z）× 0.15
     for (const rx of [-0.45, 0, 0.45]) root.add(this.box(0.1, 0.1, 1.2, mWood, rx, 0.05, 0));
@@ -833,6 +908,8 @@ export class World implements WorldPort {
     }
     // 托盘号牌
     const labelY = 0.15 + ch;
+    // 打包带：束在两层纸箱的交界处
+    root.add(this.box(0.975, 0.05, 1.135, mStrap, 0, labelY, 0, { cast: false }));
     for (const side of [1, -1]) {
       root.add(this.box(0.012, 0.24, 0.62, mPlate, side * 0.488, labelY, 0, { cast: false }));
       const t = this.textPlane(code, 0.56, 0.2, side * 0.497, labelY, 0, { color: '#1e2a44', px: 96, weight: 800 });

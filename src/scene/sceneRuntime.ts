@@ -74,6 +74,10 @@ export interface SceneRuntime {
   getStats(): SceneStats;
   /** 当前实际渲染像素比和阴影配置 */
   getQuality(): { pixelRatio: number; shadowsEnabled: boolean; shadowMapSize: number; level: number };
+  /** 最近一帧的绘制调用数、三角形数，以及渲染器持有的几何体、纹理、着色器程序数量 */
+  getRenderInfo(): { calls: number; triangles: number; geometries: number; textures: number; programs: number };
+  /** 连续渲染若干帧，返回每帧 CPU 开销（毫秒）的平均值和最大值 */
+  measureRenderCost(frames: number): { frames: number; avgMs: number; maxMs: number };
   dispose(): void;
 }
 
@@ -666,6 +670,27 @@ export function createSceneView(container: HTMLElement, store: SimStore = simSto
         shadowMapSize: sun.shadow.mapSize.x,
         level: qualityLevel,
       };
+    },
+    getRenderInfo() {
+      return {
+        calls: renderer.info.render.calls,
+        triangles: renderer.info.render.triangles,
+        geometries: renderer.info.memory.geometries,
+        textures: renderer.info.memory.textures,
+        programs: renderer.info.programs ? renderer.info.programs.length : 0,
+      };
+    },
+    measureRenderCost(frames: number) {
+      let total = 0;
+      let max = 0;
+      for (let i = 0; i < frames; i++) {
+        const t0 = performance.now();
+        renderNow();
+        const d = performance.now() - t0;
+        total += d;
+        if (d > max) max = d;
+      }
+      return { frames, avgMs: total / Math.max(1, frames), maxMs: max };
     },
     dispose(): void {
       if (disposed) return;

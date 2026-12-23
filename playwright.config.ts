@@ -11,7 +11,8 @@ export default defineConfig({
   workers: process.env.PW_WORKERS ? Number(process.env.PW_WORKERS) : 4,
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
-    baseURL: 'http://127.0.0.1:5173',
+    // 用 localhost：pnpm dev 可能只监听 IPv6 回环地址（::1），写死 127.0.0.1 会连不上
+    baseURL: 'http://localhost:5173',
     viewport: { width: 1920, height: 1080 },
     deviceScaleFactor: 1,
     trace: 'retain-on-failure',
@@ -32,7 +33,7 @@ export default defineConfig({
   webServer: [
     {
       command: 'pnpm exec vite --port 5173 --strictPort --host 127.0.0.1',
-      url: 'http://127.0.0.1:5173',
+      url: 'http://localhost:5173',
       reuseExistingServer: true,
       timeout: 120_000,
     },

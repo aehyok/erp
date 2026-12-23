@@ -41,6 +41,10 @@ function createApi() {
       engine.advanceTo(tMs);
       view().renderNow();
     },
+    /** 立即更新镜头并渲染一帧 */
+    renderNow(): void {
+      view().renderNow();
+    },
     advanceBy(deltaMs: number): void {
       engine.advanceTo(engine.timeMs + deltaMs);
       view().renderNow();
@@ -149,6 +153,16 @@ function createApi() {
 
     getQuality() {
       return view().getQuality();
+    },
+
+    /** 最近一帧的绘制调用数、三角形数等渲染统计 */
+    getRenderInfo() {
+      return view().getRenderInfo();
+    },
+
+    /** 连续渲染若干帧，返回每帧 CPU 开销（毫秒）的平均值和最大值 */
+    measureRenderCost(frames: number) {
+      return view().measureRenderCost(frames);
     },
 
     /** 直接设置镜头位置和焦点（调试和截图用），同时取消过渡并退出跟随 */

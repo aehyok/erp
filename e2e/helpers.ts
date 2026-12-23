@@ -196,6 +196,55 @@ export function rectsOverlap(a: Rect, b: Rect): boolean {
 export function pointInRect(p: { x: number; y: number }, r: Rect, margin = 0): boolean {
   return p.x > r.left + margin && p.x < r.right - margin && p.y > r.top + margin && p.y < r.bottom - margin;
 }
+
+// ---------- 接口与同步（api、history 项目用） ----------
+
+export interface SyncState {
+  enabled: boolean;
+  status: string;
+  runId: number | null;
+  sent: number;
+  pending: number;
+  failed: number;
+  lastError: string | null;
+}
+
+export interface ApiRun {
+  id: number;
+  status: string;
+  simTimeMs: number;
+  stockStart: number;
+  stockEnd: number | null;
+  eventCount: number;
+}
+
+/** 轮询同步状态直到满足条件。轮询在测试进程里等待，不受页面内冻结时钟影响 */
+export async function waitForSync(page: Page, ok: (s: SyncState) => boolean, label: string): Promise<SyncState> {
+  const deadline = Date.now() + 30_000;
+  let last: SyncState | null = null;
+  while (Date.now() < deadline) {
+    last = await page.evaluate(() => window.__WMS_TEST__!.getSyncState());
+    if (ok(last)) return last;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`同步状态超时（${label}）：${JSON.stringify(last)}`);
+}
+
+/** 在页面里读取接口（同源 fetch） */
+export const apiGet = <T>(page: Page, path: string): Promise<T> =>
+  page.evaluate(async (p) => (await fetch(p)).json() as Promise<T>, path);
+
+/** 轮询接口直到某次运行达到指定状态 */
+export async function waitForRunStatus(page: Page, runId: number, status: string): Promise<ApiRun> {
+  const deadline = Date.now() + 30_000;
+  let run: ApiRun | null = null;
+  while (Date.now() < deadline) {
+    run = (await apiGet<{ run: ApiRun }>(page, `/api/runs/${runId}`)).run;
+    if (run.status === status) return run;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`运行 ${runId} 没有达到状态 ${status}：${JSON.stringify(run)}`);
+}
 export function camera(page: Page) {
   return page.evaluate(() => window.__WMS_TEST__!.getState().camera);
 }

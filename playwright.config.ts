@@ -57,7 +57,8 @@ export default defineConfig({
       url: 'http://127.0.0.1:4173',
       // 每次都重新构建，保证测的是当前代码的产物
       reuseExistingServer: false,
-      env: { DB_PATH: 'data/e2e-test.db' },
+      // 与接口项目（data/e2e-test.db）分开：两个项目并行时互不重置对方的运行
+      env: { DB_PATH: 'data/e2e-smoke.db' },
       timeout: 240_000,
     },
   ],

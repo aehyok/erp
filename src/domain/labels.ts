@@ -1,4 +1,5 @@
 import type {
+  BizEventType,
   DockStatus,
   EntityId,
   ForkliftStatus,
@@ -70,4 +71,20 @@ export const ENTITY_TYPE_LABEL: Record<EntityId, string> = {
   'forklift-1': '叉车',
   'pallet-1': '托盘',
   'pallet-2': '托盘',
+};
+
+/** 事件类型文案：历史运行记录里使用 */
+export const EVENT_TYPE_LABEL: Record<BizEventType, string> = {
+  'demo-start': '演示开始',
+  'truck-enter': '卡车入园',
+  'truck-reverse': '到达倒车起点',
+  'truck-docked': '靠台完成',
+  'forklift-depart': '叉车出发',
+  pick: '叉取',
+  place: '落位',
+  'receiving-complete': '收货完成',
+  'forklift-standby': '叉车回到待命',
+  'truck-leave': '卡车驶离月台',
+  'truck-exit': '卡车出园',
+  'demo-end': '演示结束',
 };

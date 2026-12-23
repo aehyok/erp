@@ -2,6 +2,7 @@ import { useSimStore } from '../stores/simStore';
 import { DEMO_TONE, LogoMark, Pill, formatClock } from './ui';
 import { primaryAction } from './demoControl';
 import { SyncBadge } from './SyncBadge';
+import { HistoryPanel } from './HistoryPanel';
 import type { DemoStatus } from '../domain/types';
 
 const STATUS_LABEL: Record<DemoStatus, string> = {
@@ -80,6 +81,7 @@ export function TopBar() {
 
       <div className="flex items-center gap-2">
         <SyncBadge />
+        <HistoryPanel />
         <Pill tone={DEMO_TONE[status]}>
           <span data-testid="demo-status">{STATUS_LABEL[status]}</span>
         </Pill>

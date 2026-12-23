@@ -1,43 +1,10 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { EVENT_TABLE } from '../src/simulation/events';
-import { advanceTo, boot, startDemo, state, text } from './helpers';
+import { advanceTo, apiGet, boot, startDemo, state, text, waitForRunStatus, waitForSync, type ApiRun } from './helpers';
 
-// 接口端到端：开启同步（?sync=1）后，演示事件经后端写入 SQLite。
+// 接口端到端：开启同步（?sync=1）后，演示事件经后端写入 SQLite；历史运行记录从数据库读取。
 // 本项目使用独立的开发服务器和测试数据库，不触碰正式的 data/warehouse.db。
-
-interface SyncState {
-  enabled: boolean;
-  status: string;
-  runId: number | null;
-  sent: number;
-  pending: number;
-  failed: number;
-  lastError: string | null;
-}
-
-interface ApiRun {
-  id: number;
-  status: string;
-  simTimeMs: number;
-  stockStart: number;
-  stockEnd: number | null;
-  eventCount: number;
-}
-
-/** 轮询同步状态直到满足条件。轮询在测试进程里等待，不受页面内冻结时钟影响 */
-async function waitForSync(page: Page, ok: (s: SyncState) => boolean, label: string): Promise<SyncState> {
-  const deadline = Date.now() + 30_000;
-  let last: SyncState | null = null;
-  while (Date.now() < deadline) {
-    last = await page.evaluate(() => window.__WMS_TEST__!.getSyncState());
-    if (ok(last)) return last;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error(`同步状态超时（${label}）：${JSON.stringify(last)}`);
-}
-
-const apiGet = <T>(page: Page, path: string): Promise<T> =>
-  page.evaluate(async (p) => (await fetch(p)).json() as Promise<T>, path);
+// 这些用例放在同一个文件里串行执行：业务状态全局唯一，开始新运行会把之前未结束的运行标记为已重置。
 
 test.describe('接口与数据库', () => {
   test('完整一轮演示：14 个事件写入数据库，库存流水 121 → 122，运行标记为已完成', async ({ page }) => {
@@ -106,14 +73,7 @@ test.describe('接口与数据库', () => {
     await waitForSync(page, (s) => s.runId === null && s.pending === 0, '重置后清空');
 
     // 等后端处理完重置请求
-    const deadline = Date.now() + 30_000;
-    let run: ApiRun | null = null;
-    while (Date.now() < deadline) {
-      run = (await apiGet<{ run: ApiRun }>(page, `/api/runs/${runId}`)).run;
-      if (run.status === 'reset') break;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    expect(run?.status).toBe('reset');
+    await waitForRunStatus(page, runId, 'reset');
     const after = await apiGet<{ kpis: Record<string, number> }>(page, '/api/state');
     expect(after.kpis).toEqual({ stock: 120, vehiclesOnSite: 0, occupiedDocks: 0, todayInbound: 0 });
     // 事件日志保留
@@ -151,5 +111,126 @@ test.describe('接口与数据库', () => {
     expect(requests).toEqual([]);
     expect(await page.locator('[data-testid="sync-status"]').count()).toBe(0);
     expect((await state(page)).demoStatus).toBe('ended');
+  });
+});
+
+test.describe('历史运行记录', () => {
+  test('列出运行，点开看事件日志和库存流水；对话框打开时屏蔽全局快捷键', async ({ page }) => {
+    await boot(page, '?quality=0&sync=1');
+    await waitForSync(page, (s) => s.status === 'online', '连接后端');
+    await startDemo(page);
+    await advanceTo(page, 90_000);
+    const sync = await waitForSync(
+      page,
+      (s) => s.runId !== null && s.sent === EVENT_TABLE.length && s.pending === 0,
+      '全部事件上报',
+    );
+    const runId = sync.runId!;
+
+    // 默认不显示
+    expect(await page.locator('[data-testid="history-dialog"]').count()).toBe(0);
+
+    await page.getByTestId('btn-history').click();
+    await page.clock.runFor(16);
+    const row = page.getByTestId(`history-run-${runId}`);
+    await expect(row).toBeVisible();
+    const rowText = (await row.textContent()) ?? '';
+    expect(rowText).toContain('已完成');
+    expect(rowText).toContain('模拟 90 秒');
+    expect(rowText).toContain('库存 120 → 122');
+    expect(rowText).toContain('事件 14');
+
+    await row.click();
+    await expect(page.getByTestId('history-detail-title')).toHaveText(`运行 #${runId}`);
+    await expect(page.getByTestId('history-ledger-row')).toHaveCount(2);
+    const ledgerText = (await page.getByTestId('history-ledger').textContent()) ?? '';
+    expect(ledgerText).toContain('PAL-01');
+    expect(ledgerText).toContain('120 → 121');
+    expect(ledgerText).toContain('121 → 122');
+    await expect(page.getByTestId('history-event-row')).toHaveCount(EVENT_TABLE.length);
+    const eventsText = (await page.getByTestId('history-events').textContent()) ?? '';
+    for (const label of ['演示开始', '卡车入园', '靠台完成', '叉取', '落位', '收货完成', '卡车出园', '演示结束']) {
+      expect(eventsText, `事件日志应包含「${label}」`).toContain(label);
+    }
+    expect(eventsText).toContain('演示起止事件不改变业务数据');
+
+    // 对话框打开时：空格不触发演示控制，焦点留在对话框内
+    const statusBefore = await text(page, 'demo-status');
+    await page.keyboard.press('Space');
+    await page.clock.runFor(16);
+    expect(await text(page, 'demo-status')).toBe(statusBefore);
+    for (let i = 0; i < 12; i++) await page.keyboard.press('Tab');
+    for (let i = 0; i < 12; i++) await page.keyboard.press('Shift+Tab');
+    const inside = await page.evaluate(() =>
+      Boolean(document.querySelector('[data-testid="history-dialog"]')?.contains(document.activeElement)),
+    );
+    expect(inside).toBe(true);
+
+    // Esc 关闭对话框，且不触发全局的「等同点击空白」
+    const before = await page.evaluate(() => window.__WMS_TEST__!.getUiState());
+    await page.keyboard.press('Escape');
+    await page.clock.runFor(16);
+    expect(await page.locator('[data-testid="history-dialog"]').count()).toBe(0);
+    expect(await page.evaluate(() => window.__WMS_TEST__!.getUiState())).toEqual(before);
+
+    // 再次打开后点遮罩关闭
+    await page.getByTestId('btn-history').click();
+    await page.clock.runFor(16);
+    await expect(page.getByTestId('history-dialog')).toBeVisible();
+    await page.mouse.click(8, 540);
+    await page.clock.runFor(16);
+    expect(await page.locator('[data-testid="history-dialog"]').count()).toBe(0);
+  });
+
+  test('中途重置的运行显示为已重置，事件日志保留', async ({ page }) => {
+    await boot(page, '?quality=0&sync=1');
+    await waitForSync(page, (s) => s.status === 'online', '连接后端');
+    await startDemo(page);
+    await advanceTo(page, 43_000);
+    const expected = EVENT_TABLE.filter((e) => e.tMs <= 43_000).length;
+    const sync = await waitForSync(page, (s) => s.runId !== null && s.sent === expected && s.pending === 0, '上报到 43 秒');
+    const runId = sync.runId!;
+    await page.getByTestId('btn-reset').click();
+    await page.clock.runFor(16);
+    await waitForSync(page, (s) => s.runId === null && s.pending === 0, '重置后清空');
+    await waitForRunStatus(page, runId, 'reset');
+
+    await page.getByTestId('btn-history').click();
+    await page.clock.runFor(16);
+    const row = page.getByTestId(`history-run-${runId}`);
+    await expect(row).toBeVisible();
+    expect(await row.textContent()).toContain('已重置');
+    await row.click();
+    await expect(page.getByTestId('history-event-row')).toHaveCount(expected);
+    const detailText = (await page.getByTestId('history-detail').textContent()) ?? '';
+    expect(detailText).toContain('这次运行没有库存变动');
+  });
+
+  test('后端不可用：显示错误提示和重试按钮，仍可关闭', async ({ page }) => {
+    await page.route(
+      (url) => url.pathname.startsWith('/api/'),
+      (route) => route.abort(),
+    );
+    await boot(page);
+    await page.getByTestId('btn-history').click();
+    await page.clock.runFor(16);
+    await expect(page.getByTestId('history-error')).toContainText('后端未连接，无法读取历史记录');
+    await page.getByTestId('history-retry').click();
+    await page.clock.runFor(16);
+    await expect(page.getByTestId('history-error')).toBeVisible();
+    await page.getByTestId('history-close').click();
+    await page.clock.runFor(16);
+    expect(await page.locator('[data-testid="history-dialog"]').count()).toBe(0);
+  });
+
+  test('数据库里没有运行记录时显示空状态', async ({ page }) => {
+    await page.route(
+      (url) => url.pathname === '/api/runs',
+      (route) => route.fulfill({ json: { runs: [] } }),
+    );
+    await boot(page);
+    await page.getByTestId('btn-history').click();
+    await page.clock.runFor(16);
+    await expect(page.getByTestId('history-runs')).toContainText('数据库里还没有运行记录');
   });
 });

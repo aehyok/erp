@@ -2,6 +2,7 @@
   "name": "warehouse-3d-dashboard",
   "private": true,
   "version": "0.2.0",
+  "license": "MIT",
   "description": "3D 仓储看板 v0.2：三座仓库、持续车流，模拟器驱动，事件经后端写入 SQLite",
   "type": "module",
   "scripts": {

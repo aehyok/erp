@@ -75,9 +75,31 @@ function methodNotAllowed(res: ServerResponse, allow: string): void {
   sendJson(res, 405, { error: { code: 'METHOD_NOT_ALLOWED', message: `只支持 ${allow}` } }, { Allow: allow });
 }
 
+/** 各状态码对应的错误代码 */
+function errorCode(status: number): string {
+  switch (status) {
+    case 400:
+      return 'BAD_REQUEST';
+    case 404:
+      return 'NOT_FOUND';
+    case 409:
+      return 'CONFLICT';
+    case 413:
+      return 'PAYLOAD_TOO_LARGE';
+    default:
+      return 'INTERNAL';
+  }
+}
+
+/** 请求地址里的路径；地址无效（例如 // 开头）时返回 null */
+export function parseRequestUrl(raw: string | undefined): URL | null {
+  return URL.parse(raw ?? '/', 'http://localhost');
+}
+
 export function createApiHandler(repo: WarehouseRepository): ApiHandler {
   return async function handle(req, res): Promise<boolean> {
-    const url = new URL(req.url ?? '/', 'http://localhost');
+    const url = parseRequestUrl(req.url);
+    if (!url) return false;
     const segments = url.pathname.split('/').filter(Boolean);
     if (segments[0] !== 'api') return false;
     const method = (req.method ?? 'GET').toUpperCase();
@@ -175,11 +197,8 @@ export function createApiHandler(repo: WarehouseRepository): ApiHandler {
       sendJson(res, 404, { error: { code: 'NOT_FOUND', message: '接口不存在' } });
       return true;
     } catch (error) {
-      if (error instanceof HttpError) {
-        sendJson(res, error.status, { error: { code: 'BAD_REQUEST', message: error.message } });
-      } else if (error instanceof RepositoryError) {
-        const code = error.status === 404 ? 'NOT_FOUND' : error.status === 409 ? 'CONFLICT' : 'RULE_VIOLATION';
-        sendJson(res, error.status, { error: { code, message: error.message } });
+      if (error instanceof HttpError || error instanceof RepositoryError) {
+        sendJson(res, error.status, { error: { code: errorCode(error.status), message: error.message } });
       } else {
         console.error('[api] 未处理的错误', error);
         sendJson(res, 500, { error: { code: 'INTERNAL', message: '服务器内部错误' } });

@@ -98,6 +98,7 @@ function requireSlot(ev: IncomingEvent, siteId: SiteId): ReceivingSlotId {
 
 /** 校验并转换成领域事件；不合法时抛出 400 */
 function toBizEvent(ev: IncomingEvent): BizEvent {
+  if (typeof ev !== 'object' || ev === null) throw new RepositoryError(400, '事件必须是对象');
   if (typeof ev.eventId !== 'string' || ev.eventId.length === 0 || ev.eventId.length > 64) {
     throw new RepositoryError(400, 'eventId 无效');
   }
@@ -294,6 +295,7 @@ export class WarehouseRepository {
       let state = readBusinessState(this.db);
       let seq = run.eventCount;
       let simTimeMs = run.simTimeMs;
+      let ended = false;
       const results: AppliedEventResult[] = [];
 
       const exists = this.db.prepare('SELECT 1 FROM events WHERE run_id = ? AND event_id = ?');
@@ -313,6 +315,8 @@ export class WarehouseRepository {
           results.push({ eventId: biz.id, status: 'duplicate', reason: null });
           continue;
         }
+        // 演示结束后运行已完成：同一批里排在后面的新事件同样不接受
+        if (ended) throw new RepositoryError(409, `运行 ${runId} 已完成，不再接受事件`);
         const before = biz.type === 'place' ? stock(state.sites[biz.siteId]) : 0;
         const result = applyBusinessEvent(state, biz);
         state = result.state;
@@ -349,6 +353,7 @@ export class WarehouseRepository {
         results.push({ eventId: biz.id, status: result.changed ? 'applied' : 'unchanged', reason: result.reason });
 
         if (biz.type === 'demo-end') {
+          ended = true;
           this.db
             .prepare("UPDATE runs SET status = 'completed', ended_at = ?, sim_time_ms = ?, stock_end = ? WHERE id = ?")
             .run(now, simTimeMs, stockTotal(state), runId);

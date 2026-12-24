@@ -159,6 +159,31 @@ describe('场景世界与换挂', () => {
     expect(fork.position.y).toBeCloseTo(FORKLIFT_DIM.restLift, 9);
   });
 
+  it('演示中途重新加载场景：托盘的挂点、位置和可见性与重新加载前一致，之后能继续演示到结束', () => {
+    // 53 秒：A 仓第一托已落位；65 秒：A 仓第二托在货叉上；284 秒：18 托全部落位
+    for (const tMs of [53_000, 65_000, DEMO_DURATION_MS]) {
+      const { engine, store, world } = makeWorldEngine();
+      store.getState().startDemo();
+      engine.advanceTo(tMs);
+      engine.setWorld(null);
+      const reloaded = new World(() => store.getState().business, { textures: false });
+      engine.setWorld(reloaded);
+      for (const id of ALL_PALLET_IDS) {
+        const label = `${tMs} 毫秒 ${id}`;
+        expect(reloaded.getPalletParentName(id), label).toBe(world.getPalletParentName(id));
+        expect(reloaded.isEntityVisible(id), label).toBe(world.isEntityVisible(id));
+        const before = world.getPalletAnchorSnapshot(id);
+        const after = reloaded.getPalletAnchorSnapshot(id);
+        expect(pos(after).distanceTo(pos(before)), label).toBeLessThan(1e-6);
+        const q = (s: typeof before) => new THREE.Quaternion(s.quaternion.x, s.quaternion.y, s.quaternion.z, s.quaternion.w);
+        expect(q(after).angleTo(q(before)), label).toBeLessThan(1e-6);
+      }
+      // strict 模式下换挂对不准会抛出错误
+      engine.advanceTo(DEMO_DURATION_MS);
+      expect(store.getState().demoStatus).toBe('ended');
+    }
+  });
+
   it('对象代表点：三座仓库沿 X 方向并排，间距 64 米', () => {
     const { world } = makeWorldEngine();
     const out = new THREE.Vector3();

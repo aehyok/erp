@@ -137,9 +137,16 @@ export class SimulationEngine {
     };
   }
 
+  /** 登记场景世界。演示中途重新加载场景时，新世界的托盘都在车厢里：按已发生的换挂逐次重放，恢复到当前位置 */
   setWorld(world: WorldPort | null): void {
     this.world = world;
-    if (world) world.setTime(this.timeMs);
+    if (!world) return;
+    for (const { eventId, simTimeMs, reattach } of this.log) {
+      if (!reattach) continue;
+      world.setTime(simTimeMs);
+      world.reattach(reattach.palletId, reattach.target, { eventId, simTimeMs });
+    }
+    world.setTime(this.timeMs);
   }
 
   get isHidden(): boolean {

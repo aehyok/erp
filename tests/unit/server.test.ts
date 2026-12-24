@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,7 +9,7 @@ import type { BizEvent, BusinessState } from '../../src/domain/types';
 import { DEMO_DURATION_MS, EVENT_TABLE } from '../../src/simulation/schedule';
 import { createInitialBusiness } from '../../src/simulation/initialData';
 import { createApiHandler } from '../../server/api';
-import { openDatabase } from '../../server/db';
+import { openDatabase, openDatabaseReadOnly } from '../../server/db';
 import { RepositoryError, WarehouseRepository, type IncomingEvent } from '../../server/repository';
 
 /** 领域事件 → 前端上报的格式：带上所属仓库和实体编号 */
@@ -37,6 +37,38 @@ describe('仓储层（SQLite）', () => {
     const db = openDatabase(':memory:');
     expect(new WarehouseRepository(db).getState()).toEqual(createInitialBusiness());
     db.close();
+  });
+
+  it('同一批里排在演示结束之后的新事件不接受，整批不写入', () => {
+    const db = openDatabase(':memory:');
+    const repo = new WarehouseRepository(db);
+    const { runId } = repo.startRun();
+    const end = EVENT_TABLE[EVENT_TABLE.length - 1];
+    const enter = EVENT_TABLE.find((e) => e.type === 'truck-enter')!;
+    expect(() => repo.applyEvents(runId, [toIncoming(end), toIncoming(enter)])).toThrow('不再接受事件');
+    expect(repo.getRun(runId)).toMatchObject({ status: 'running', eventCount: 0 });
+    expect(repo.getState()).toEqual(createInitialBusiness());
+    db.close();
+  });
+
+  it('只读打开：不新建文件，不改动旧结构的数据库', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wms-ro-'));
+    try {
+      const missing = join(dir, 'missing.db');
+      expect(() => openDatabaseReadOnly(missing)).toThrow('没有找到数据库文件');
+      expect(existsSync(missing)).toBe(false);
+
+      const path = join(dir, 'old.db');
+      const old = new DatabaseSync(path);
+      old.exec("CREATE TABLE runs (id INTEGER, note TEXT); INSERT INTO runs VALUES (1, 'v1'); PRAGMA user_version = 1;");
+      old.close();
+      expect(() => openDatabaseReadOnly(path)).toThrow('第 1 版');
+      const check = new DatabaseSync(path);
+      expect(check.prepare('SELECT note FROM runs').get()).toMatchObject({ note: 'v1' });
+      check.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('按事件表上报完整一轮：状态与前端推演一致，事件日志、库存流水和运行记录完整', () => {
@@ -379,6 +411,30 @@ describe('REST 接口', () => {
     expect(await other.text()).toBe('fallback');
   });
 
+  it('批次里有不是对象的事件时返回 400，不写入任何事件', async () => {
+    const base = await start();
+    const { runId } = (await json(await fetch(`${base}/api/runs`, { method: 'POST' }))) as { runId: number };
+    for (const bad of [null, 1, 'x']) {
+      const res = await fetch(`${base}/api/runs/${runId}/events`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ events: [toIncoming(EVENT_TABLE[0]), bad] }),
+      });
+      expect(res.status).toBe(400);
+      expect((await json(res)).error).toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    expect(await json(await fetch(`${base}/api/health`))).toMatchObject({ events: 0 });
+  });
+
+  it('错误代码与状态码对应：查询不存在的运行返回 NOT_FOUND', async () => {
+    const base = await start();
+    for (const path of ['/api/runs/999', '/api/runs/999/events', '/api/runs/999/ledger']) {
+      const res = await fetch(`${base}${path}`);
+      expect(res.status).toBe(404);
+      expect((await json(res)).error).toMatchObject({ code: 'NOT_FOUND' });
+    }
+  });
+
   it('请求体过大时返回 413', async () => {
     const base = await start();
     const { runId } = (await json(await fetch(`${base}/api/runs`, { method: 'POST' }))) as { runId: number };
@@ -388,5 +444,6 @@ describe('REST 接口', () => {
       body: JSON.stringify({ events: [toIncoming(EVENT_TABLE[0])], padding: 'x'.repeat(300 * 1024) }),
     });
     expect(big.status).toBe(413);
+    expect((await json(big)).error).toMatchObject({ code: 'PAYLOAD_TOO_LARGE' });
   });
 });

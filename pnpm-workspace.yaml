@@ -1,3 +1,6 @@
 minimumReleaseAgeExclude:
   - '@types/three@0.188.0'
   - zustand@5.1.1
+# esbuild 的安装脚本只做校验和加速，不运行也能用；不声明时 pnpm install 会以错误码退出
+allowBuilds:
+  esbuild: false

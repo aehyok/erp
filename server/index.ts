@@ -2,7 +2,7 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createApiHandler } from './api';
+import { createApiHandler, parseRequestUrl } from './api';
 import { openDatabase } from './db';
 import { WarehouseRepository } from './repository';
 
@@ -28,6 +28,17 @@ const MIME: Record<string, string> = {
   '.map': 'application/json; charset=utf-8',
 };
 
+/** 解码后的请求路径；地址或百分号编码无效时返回 null */
+function requestPath(raw: string | undefined): string | null {
+  const url = parseRequestUrl(raw);
+  if (!url) return null;
+  try {
+    return decodeURIComponent(url.pathname);
+  } catch {
+    return null;
+  }
+}
+
 const db = openDatabase(DB_PATH);
 const api = createApiHandler(new WarehouseRepository(db));
 
@@ -48,7 +59,12 @@ const server = createServer((req, res) => {
       return;
     }
 
-    const pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://localhost').pathname);
+    const pathname = requestPath(req.url);
+    if (pathname === null) {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+      return;
+    }
     const candidate = resolve(DIST, `.${pathname}`);
     // 禁止越出 dist 目录
     const inside = candidate === DIST || candidate.startsWith(DIST + sep);

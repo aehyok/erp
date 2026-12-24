@@ -36,7 +36,7 @@ function checkSite(site: SiteState): string[] {
     }
     for (const id of order.receivedPalletIds) {
       const p = site.pallets[id];
-      if (!p || p.orderId !== order.id || (p.location !== 'truck' && p.location !== 'fork' && !p.location.startsWith('slot-'))) {
+      if (!p || p.orderId !== order.id || !p.location.startsWith('slot-')) {
         violations.push(`${order.id}：已收托盘 ${id} 不在收货位或不属于本单`);
       }
     }

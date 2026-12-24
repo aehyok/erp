@@ -15,11 +15,10 @@ export function warehouseApi(): Plugin {
       const db = openDatabase(process.env.DB_PATH ?? 'data/warehouse.db');
       const api = createApiHandler(new WarehouseRepository(db));
       server.middlewares.use((req, res, next) => {
-        if (!req.url || !req.url.startsWith('/api')) {
-          next();
-          return;
-        }
-        api(req, res).catch(next);
+        // 不是 /api 下的请求时处理函数返回 false，交给 Vite 继续处理
+        api(req, res).then((handled) => {
+          if (!handled) next();
+        }, next);
       });
       server.httpServer?.once('close', () => db.close());
     },

@@ -3,14 +3,24 @@ import { fileURLToPath } from 'node:url';
 import { SITE_IDS } from '../src/domain/types.ts';
 import { entityName } from '../src/domain/labels.ts';
 import { stock, stockTotal } from '../src/domain/inbound.ts';
-import { openDatabase } from './db';
+import { openDatabaseReadOnly } from './db';
 import { WarehouseRepository } from './repository';
 
-// 查看数据库内容：pnpm db:summary [数据库路径]
+// 查看数据库内容（只读）：pnpm db:summary [数据库路径]
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const path = process.argv[2] ?? process.env.DB_PATH ?? resolve(ROOT, 'data', 'warehouse.db');
-const db = openDatabase(path);
+
+function open(): ReturnType<typeof openDatabaseReadOnly> {
+  try {
+    return openDatabaseReadOnly(path);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
+
+const db = open();
 const repo = new WarehouseRepository(db);
 
 const state = repo.getState();

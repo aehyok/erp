@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createInitialBusiness } from '../src/simulation/initialData.ts';
@@ -139,6 +139,21 @@ export function openDatabase(path: string): DatabaseSync {
   db.exec(SCHEMA);
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
   seed(db);
+  return db;
+}
+
+/**
+ * 只读打开已有数据库，供查看工具使用：不建表、不重建、不写入。
+ * 文件不存在或结构版本不符时抛出错误。
+ */
+export function openDatabaseReadOnly(path: string): DatabaseSync {
+  if (!existsSync(path)) throw new Error(`没有找到数据库文件 ${path}`);
+  const db = new DatabaseSync(path, { readOnly: true });
+  const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  if (version !== SCHEMA_VERSION) {
+    db.close();
+    throw new Error(`数据库结构是第 ${version} 版，当前程序需要第 ${SCHEMA_VERSION} 版：${path}`);
+  }
   return db;
 }
 
